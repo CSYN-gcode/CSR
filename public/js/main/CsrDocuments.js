@@ -108,8 +108,8 @@ function resetCSR(formSelector, formPart2Selector) {
     $form.find('#txtCSRId').val('');                      // reset() doesn't clear hidden inputs
  
     ['pdf', 'excel'].forEach((key) => resetReuploadUI($form, key, { required: true }));
-    resetAttachmentDiv($form, 'pdfAttachmentDiv',   'PDF ATTACHMENT');
-    resetAttachmentDiv($form, 'excelAttachmentDiv', 'EXCEL ATTACHMENT');
+    resetAttachmentDiv($form, 'pdfAttachmentDiv',   'CSR MANUAL (PDF)');
+    resetAttachmentDiv($form, 'excelAttachmentDiv', 'CSR MATRIX (EXCEL)');
  
     /* Part 2 */
     $formPart2[0].reset();
@@ -118,8 +118,8 @@ function resetCSR(formSelector, formPart2Selector) {
     $formPart2.find('#txtCSRIdReviewStaff, #txtCSREvidenceIdReviewStaff').val('');
  
     ['reviewPdf', 'reviewExcel', 'reviewImage'].forEach((key) => resetReuploadUI($formPart2, key));
-    resetAttachmentDiv($formPart2, 'reviewPdfAttachmentDiv',   'REVIEW PDF');
-    resetAttachmentDiv($formPart2, 'reviewExcelAttachmentDiv', 'REVIEW EXCEL');
+    resetAttachmentDiv($formPart2, 'reviewPdfAttachmentDiv',   'Review Training Records (PDF)');
+    resetAttachmentDiv($formPart2, 'reviewExcelAttachmentDiv', 'Review Training Records (EXCEL)');
     resetAttachmentDiv($formPart2, 'reviewImageAttachmentDiv', 'REVIEW IMAGE/s');
 }
 
@@ -163,8 +163,8 @@ function resetCSR(formSelector, formPart2Selector) {
 //     $formSelector.find('#pdfAttachmentDiv').empty();
 //     $formSelector.find('#excelAttachmentDiv').empty();
 
-//     $formSelector.find('#pdfAttachmentDiv').append('<label for="pdfAttachmentDiv" class="form-control-label">PDF ATTACHMENT</label>&nbsp;');
-//     $formSelector.find('#excelAttachmentDiv').append('<label for="excelAttachmentDiv" class="form-control-label">EXCEL ATTACHMENT</label>&nbsp;');
+//     $formSelector.find('#pdfAttachmentDiv').append('<label for="pdfAttachmentDiv" class="form-control-label">CSR MANUAL (PDF)</label>&nbsp;');
+//     $formSelector.find('#excelAttachmentDiv').append('<label for="excelAttachmentDiv" class="form-control-label">CSR MATRIX (EXCEL)</label>&nbsp;');
 
 //     $formPart2Selector[0].reset();
 //     // $formPart2Selector.find('input[type="hidden"]').val('');
@@ -1078,10 +1078,10 @@ function fetchCSRById(id, $modal, $form, $formPart2, $mode, approval = false) {
 //             renderDownloadLink($form.find('#pdfAttachmentDiv'),   { id: response.id, type: 'pdf',   buttonId: 'downloadPdfFile' });
 //             renderDownloadLink($form.find('#excelAttachmentDiv'), { id: response.id, type: 'excel', buttonId: 'downloadExcelFile' });
 
-//             // // let download_file_pdf   = '<label for="pdfAttachmentDiv" class="form-control-label">PDF ATTACHMENT</label>&nbsp';
+//             // // let download_file_pdf   = '<label for="pdfAttachmentDiv" class="form-control-label">CSR MANUAL (PDF)</label>&nbsp';
 //             // let download_file_pdf   = '<a href="download_file/'+response.id+'/pdf" target="_blank">';
 //             //     download_file_pdf   +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadPdfFile">';
-//             // // let download_file_excel = '<label for="excelAttachmentDiv" class="form-control-label">EXCEL ATTACHMENT</label>&nbsp';
+//             // // let download_file_excel = '<label for="excelAttachmentDiv" class="form-control-label">CSR MATRIX (EXCEL)</label>&nbsp';
 //             // let download_file_excel = '<a href="download_file/'+response.id+'/excel" target="_blank">';
 //             //     download_file_excel +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadExcelFile">';
 //             // let download_file       =        '<i class="fa-solid fa-file-arrow-down"></i>';
@@ -1163,10 +1163,10 @@ function fetchCSRById(id, $modal, $form, $formPart2, $mode, approval = false) {
 //                 $formPart2.find("#reviewImageAttachment").addClass('d-none');
 //                 $formPart2.find("#reviewImageAttachment").removeAttr('required');
 
-//                 // let download_file_review_pdf   = '<label for="reviewPdfAttachmentDiv" class="form-control-label">REVIEW PDF ATTACHMENT</label>&nbsp';
+//                 // let download_file_review_pdf   = '<label for="reviewPdfAttachmentDiv" class="form-control-label">REVIEW CSR MANUAL (PDF)</label>&nbsp';
 //                 let download_file_review_pdf   = '<a href="download_evidence_file/'+response.id+'/pdf" target="_blank">';
 //                     download_file_review_pdf   +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadReviewPdfFile">';
-//                 // let download_file_review_excel = '<label for="reviewExcelAttachmentDiv" class="form-control-label">REVIEW EXCEL ATTACHMENT</label>&nbsp';
+//                 // let download_file_review_excel = '<label for="reviewExcelAttachmentDiv" class="form-control-label">REVIEW CSR MATRIX (EXCEL)</label>&nbsp';
 //                 let download_file_review_excel = '<a href="download_evidence_file/'+response.id+'/excel" target="_blank">';
 //                     download_file_review_excel +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadReviewExcelFile">';
 //                 let download_file               =        '<i class="fa-solid fa-file-arrow-down"></i>';

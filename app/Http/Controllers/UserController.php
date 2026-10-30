@@ -97,9 +97,19 @@ class UserController extends Controller
 
                 DB::commit();
                 return response()->json(['result' => 1, 'msg' => 'Transaction Succesful']);
-            }catch(Exemption $e){
+            }catch(\Throwable $e){
                 DB::rollback();
-                return $e;
+
+                \Log::error('User save failed', [
+                    'error' => $e->getMessage(),
+                    'line' => $e->getLine(),
+                    'file' => $e->getFile(),
+                ]);
+
+                return response()->json([
+                    'result' => '0',
+                    'message' => 'Failed to save user.',
+                ], 500);
             }
         }
     }

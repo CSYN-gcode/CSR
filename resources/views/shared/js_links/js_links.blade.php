@@ -44,9 +44,11 @@
     };
 </script>
 
+<script src="@php echo asset("public/js/main/Common.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/Users.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/Customers.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/CsrDocuments.js?".date("YmdHis")) @endphp"></script>
+<script src="@php echo asset("public/js/main/YecEmailRecipients.js?".date("YmdHis")) @endphp"></script>
 {{-- <script src="@php echo asset("public/js/main/Situations.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/PastTroubleHistory.js?".date("YmdHis")) @endphp"></script> --}}
 

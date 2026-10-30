@@ -143,16 +143,43 @@
                                 <form method="post" id="formCSR" enctype="multipart/form-data" autocomplete="off">
                                     @csrf
                                     <input type="hidden" name="process" value="qas_dcc">
+                                    <input type="hidden" id="txtCSRId" name="csr_document_id">
                                     <div class="modal-body">
                                         <div class="row">
                                             <div class="col-sm-6">
-                                                <input type="hidden" id="txtCSRId" name="csr_document_id">
-
                                                 <div class="form-group">
-                                                    <label>Control No</label> {{-- AUTO-GENERATE --}}
+                                                    <label>Control No</label>
                                                     <input type="text" class="form-control" name="control_no" id="controlNo" placeholder="Auto Generate" readonly>
                                                 </div>
+                                            </div>
+                                        </div>
+                                        <div class="row">
+                                            <label class="text-center font-weight-bold d-block">Document Details</label>
+                                            <hr>
+                                            <div class="col-sm-4">
+                                                <div class="form-group">
+                                                    <label>Document No.</label>
+                                                    <input type="text" class="form-control" name="document_no" id="documentNo" required>
+                                                </div>
+                                            </div>
+                                            <div class="col-sm-4">
+                                                <div class="form-group">
+                                                    <label>Document Title</label>
+                                                    <input type="text" class="form-control" name="document_title" id="documentTitle" readonly>
+                                                </div>
+                                            </div>
+                                            <div class="col-sm-4">
 
+                                                <div class="form-group">
+                                                    <label>Rev No.</label>
+                                                    <input type="text" class="form-control" name="rev_no" id="revNo" readonly>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="row">
+                                            <label class="text-center font-weight-bold d-block">CSR Details</label>
+                                            <hr>
+                                            <div class="col-sm-6">
                                                 <div class="form-group">
                                                     <label>Customer Name</label>
                                                     <select class="form-control select2bs5 selectCustomer" name="customer" id="customer" required> {{-- AUTO GENERATE --}}
@@ -161,8 +188,20 @@
                                                 </div>
 
                                                 <div class="form-group">
-                                                    <label>Business Process</label>
-                                                    <input type="text" class="form-control" name="business_process" id="businessProcess" required>
+                                                    <label>Business Process / Section</label>
+                                                    <select class="form-control" name="business_process" id="businessProcess" required>
+                                                        <option value="" disabled selected>Select Business Process / Section</option>
+                                                        <option value="TS">TS</option>
+                                                        <option value="CN">CN</option>
+                                                        <option value="PPD">PPD</option>
+                                                        <option value="YF">YF</option>
+                                                    </select>
+                                                </div>
+
+                                                <div class="form-group">
+                                                    <label>Email Recipients</label>
+                                                    <select class="form-control select2bs5 selectRecipients" name="recipients[]" id="selectRecipients" multiple required>
+                                                    </select>
                                                 </div>
                                             </div>
 
@@ -173,15 +212,18 @@
                                                 </div>
 
                                                 <div class="form-group">
-                                                    <label>Rev No.</label>
-                                                    <input type="text" class="form-control" name="rev_no" id="revNo" required>
-                                                </div>
-
-                                                <div class="form-group">
                                                     <label>Description of Change</label>
                                                     <textarea class="form-control" name="change_description" id="changeDescription" style="height: 38px;" required></textarea>
                                                 </div>
+
+                                                <div class="form-group">
+                                                    <label>Review Due Date</label>
+                                                    <input type="date" class="form-control" name="review_due_date" id="reviewDueDate" required>
+                                                </div>
                                             </div>
+
+                                            <label class="text-center font-weight-bold d-block">Attachments</label>
+                                            <hr>
 
                                             <div class="col-sm-6">
                                                 <!--PDF ATTACHMENT-->
@@ -324,7 +366,7 @@
                                         </div> -->
 
                                         <!-- REVIEW IMAGES -->
-                                        <div class="col-sm-6">
+                                        <!-- <div class="col-sm-6">
                                             <div class="form-group">
                                                 <div class="form-control-label" id="reviewImageAttachmentDiv"></div>
                                                 <input type="file" class="form-control" name="review_image_attachment[]" id="reviewImageAttachment" accept="image/*" multiple>
@@ -335,7 +377,7 @@
                                                 </div>
                                                 <small class="form-text text-muted"> You may select multiple images. </small>
                                             </div>
-                                        </div>
+                                        </div> -->
                                         
                                         <!-- <div class="col-sm-6">
                                             <div class="form-group">
@@ -345,7 +387,14 @@
                                                 <small class="form-text text-muted"> You may select multiple images. </small>
                                             </div>
                                         </div> -->
-                                        
+                                       
+                                        <div class="col-sm-6">
+                                            <div class="form-group">
+                                                <label>Section Head</label>
+                                                <select class="form-control select2bs5 selectSectionHead" name="section_head" id="sectionHead" required></select>
+                                            </div>
+                                        </div>
+
                                         <!-- REVIEW REMARKS -->
                                         <div class="col-sm-6">
                                             <div class="form-group">
@@ -414,78 +463,6 @@
             </div>
         </div>
     </div>
-
-    <!-- MODALS -->
-    {{-- <div class="modal fade" id="modalExportReport" data-bs-backdrop="static">
-        <div class="modal-dialog modal-dialog-centered modal-md">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h4 class="modal-title"><i class="fas fa-hand-pointer"></i> Select Parameters for Export</h4>
-                    <button type="button" class="close" data-bs-dismiss="modal" aria-label="Close">
-                        <span aria-hidden="true">&times;</span>
-                    </button>
-                </div>
-                <form id="exportPTHSReportForm" action="{{ route('export_excel') }}" method="GET">
-                    <div class="modal-body">
-                        @csrf
-                        <div class="row" style="display:flex; gap:10px; align-items:end;">
-                            <div class="col">
-                                <label>From</label>
-                                <input type="date" name="date_from_export" class="form-control" required>
-                            </div>
-
-                            <div class="col">
-                                <label>To</label>
-                                <input type="date" name="date_to_export" class="form-control" required>
-                            </div>
-                        </div>
-
-                        <div class="row" style="display:flex; gap:10px; align-items:end; margin-top:15px;">
-                            <div class="col">
-                                <label>Situation</label>
-                                <select class="form-control select2bs5" name="situation_export" id="selectSituationToExport" required>
-                                    <option value="" selected>Select Situation</option>
-                                </select>
-                            </div>
-
-                            <div class="col">
-                                <label>Mode of Defect</label>
-                                <select class="form-control select2bs5" name="defect_export" id="defectIdToExport" required></select>
-                            </div>
-                        </div>
-
-                        <div class="row" style="display:flex; gap:10px; align-items:end; margin-top:15px;">
-                            <div class="col">
-                                <label>Section</label>
-                                <select class="form-control select2bs5" name="section_export" id="selectSectionToExport" required>
-                                    <option value="" disabled selected>Select Section</option>
-                                    <option value="ALL">ALL</option>
-                                    <option value="TS">TS</option>
-                                    <option value="CN">CN</option>
-                                    <option value="PPD">PPD</option>
-                                    <option value="YF">YF</option>
-                                </select>
-                            </div>
-
-                            <div class="col">
-                                <label>Series / Model Name</label>
-                                <select class="form-control select2bs5" name="model_export" id="selectDeviceNameToExport" disabled required>
-                                    <option value="" disabled selected> Select Series Name </option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div style="display:flex; gap:10px; align-items:end; margin-top:15px;">
-                            <button type="submit" class="btn btn-success">
-                                Export to Excel
-                            </button>
-                        </div>
-
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div> --}}
 @endsection
 
 @section('js_content')

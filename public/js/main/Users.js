@@ -176,6 +176,8 @@ function saveUsers($form, $modal, dtUsers) {
                 $modal.modal('hide');
                 $form[0].reset();
                 showSuccess('Successfully saved!');
+            } else if (response.error) {
+                showValidationErrors(response.error);
             }
         },
         error: function (xhr) {
@@ -234,45 +236,5 @@ function updateUsersStatus(id, dtUsers) {
             console.error('Status update failed:', xhr.responseText);
             showError('Failed to update status.');
         }
-    });
-}
-
-/**
- * SweetAlert confirmation
- */
-function confirmAction(message, callback) {
-    Swal.fire({
-        text: message,
-        icon: 'warning',
-        showCancelButton: true,
-        confirmButtonColor: '#3085d6',
-        cancelButtonColor: '#d33',
-        confirmButtonText: 'Yes'
-    }).then((result) => {
-        if (result.isConfirmed) callback();
-    });
-}
-
-/**
- * SweetAlert success helper
- */
-function showSuccess(message) {
-    Swal.fire({
-        icon: 'success',
-        text: message,
-        timer: 1500,
-        showConfirmButton: false
-    });
-}
-
-/**
- * SweetAlert error helper
- */
-function showError(message) {
-    Swal.fire({
-        icon: 'error',
-        text: message,
-        timer: 2000,
-        showConfirmButton: false
     });
 }

@@ -28,10 +28,18 @@
                     </a>
                 </li>
 
-                {{-- Allowed positions 0-ISS, 2-QC Supervisor, 3-Section Head --}}
-                @if ( $globalUser && in_array( $globalUser->position, [0,2,3]))
-                    <li class="nav-header font-weight-bold">Data Management</li>
+                @php
+                    // Allowed positions 0-ISS, 2-QC Supervisor, 3-Section Head
+                    $canManageData = $globalUser && in_array( $globalUser->position, [0,2,3]);
+                    // Allowed positions 0-Admin, 1-QAS DCC, 4-QAS Validator
+                    $canManageYec = \App\Http\Controllers\YecEmailRecipientsController::canAccess($globalUser);
+                @endphp
 
+                @if ($canManageData || $canManageYec)
+                    <li class="nav-header font-weight-bold">Data Management</li>
+                @endif
+
+                @if ($canManageData)
                     <li class="nav-item has-treeview">
                         <a href="{{ route('users') }}" class="nav-link">
                         <i class="fas fa-users nav-icon"></i>
@@ -44,6 +52,15 @@
                         <a href="{{ route('customers') }}" class="nav-link">
                         <i class="fas fa-list-ol nav-icon"></i>
                         <p>Customer</p>
+                        </a>
+                    </li>
+                @endif
+
+                @if ($canManageYec)
+                    <li class="nav-item has-treeview">
+                        <a href="{{ route('yec_email_recipients') }}" class="nav-link">
+                        <i class="fas fa-envelope nav-icon"></i>
+                        <p>YEC Email Recipients</p>
                         </a>
                     </li>
                 @endif

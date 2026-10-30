@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\CustomersController;
 use App\Http\Controllers\CsrDocumentController;
+use App\Http\Controllers\YecEmailRecipientsController;
 // use App\Http\Controllers\SituationsController;
 // use App\Http\Controllers\CsrDocumentController;
 
@@ -84,6 +85,15 @@ Route::controller(CsrDocumentController::class)->group(function () {
     // Route::get('/get_count_no_of_occurrence', 'getCountOfNoOfOccurrence')->name('get_count_no_of_occurrence');
     // Route::get('/get_device_name', 'getDeviceName')->name('get_device_name');
     // Route::get('/get_users', 'getUsers')->name('get_users');
+});
+
+// YEC Email Recipients CONTROLLER (access limited to YecEmailRecipientsController::ALLOWED_POSITIONS)
+Route::controller(YecEmailRecipientsController::class)->group(function () {
+    Route::get('/yec_email_recipients', 'index')->name('yec_email_recipients');
+    Route::get('/view_yec_email_recipients', 'viewYecEmailRecipientsInfo')->name('view_yec_email_recipients');
+    Route::post('/add_yec_email_recipients', 'addYecEmailRecipientsInfo')->name('add_yec_email_recipients');
+    Route::get('/get_yec_email_recipients_by_id', 'getYecEmailRecipientsById')->name('get_yec_email_recipients_by_id');
+    Route::post('/update_yec_email_recipients_status', 'updateYecEmailRecipientsStatus')->name('update_yec_email_recipients_status');
 });
 
 // // Situations CONTROLLER

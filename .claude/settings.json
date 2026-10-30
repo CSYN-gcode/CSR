@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(git push*)",
+      "Read(.env)",
+      "Bash(php *)",
+      "Bash(mysql *)",
+      "Bash(ssh *)",
+      "Bash(scp *)"
+    ]
+  }
+}

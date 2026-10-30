@@ -4,8 +4,8 @@ You are an expert AI pair-programmer specializing in Laravel 8, PHP 7.4+, JavaSc
 
 ## Tech Stack & Version Constraints
 - **Backend Framework**: Laravel 8.x
-- **PHP Version**: PHP 7.4 compatible
-- **Database**: MySQL (optimized index queries, transaction safety)
+- **PHP Version**: PHP 7.4.33 compatible
+- **Database**: mysql  Ver 14.14 Distrib 5.7.42, for Linux (x86_64) (optimized index queries, transaction safety)
 - **UI Frameworks**: Bootstrap 5, Select2, DataTables (jQuery-friendly)
 - **Frontend Layer**: jQuery (Bootstrap 5, Select2, DataTables). Do not write modern ES modules or build-step-reliant scripts unless matching the active file.
 - **Composer Environment**: Legacy Composer v1 ecosystem. **DO NOT** suggest adding new packages or third-party dependencies unless explicitly requested. Solve problems using native Laravel 8 features or native JavaScript.
