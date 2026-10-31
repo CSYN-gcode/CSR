@@ -75,6 +75,21 @@
                                     </select>
                                 </div>
 
+                                <div class="clearfix"></div>
+
+                                {{-- Status tabs: the active one is sent as "tab" with every table request (see CsrDocuments.js) --}}
+                                <ul class="nav nav-tabs mb-3" id="csrStatusTabs" role="tablist">
+                                    <li class="nav-item" role="presentation">
+                                        <button type="button" class="nav-link active" data-tab="pending" role="tab" aria-selected="true">Pending</button>
+                                    </li>
+                                    <li class="nav-item" role="presentation">
+                                        <button type="button" class="nav-link" data-tab="active" role="tab" aria-selected="false">Active</button>
+                                    </li>
+                                    <li class="nav-item" role="presentation">
+                                        <button type="button" class="nav-link" data-tab="obsolete" role="tab" aria-selected="false">Obsolete</button>
+                                    </li>
+                                </ul>
+
                                 <div class="table-responsive">
                                     <table id="tblCSR" class="table table-bordered table-striped table-hover" style="width: 100%;">
                                         <thead>
@@ -82,11 +97,12 @@
                                                 <th style="width: 10%;">Action</th>
                                                 <th style="width: 5%;">Status</th>
                                                 <th style="width: 5%;" class="text-center">Contro No</th>
+                                                <th style="width: 10%;" class="text-center">Document No.</th>
                                                 <th style="width: 10%;" class="text-center">Customer Name</th>
                                                 <th style="width: 10%;"  class="text-center">Business Process</th>
                                                 <th style="width: 10%;" class="text-center">Date Applied</th>
                                                 <th style="width: 5%;" class="text-center">Rev No.</th>
-                                                <th style="width: 25%;" class="text-center">Change Description</th>
+                                                <th style="width: 15%;" class="text-center">Change Description</th>
                                                 <th style="width: 20%;" class="text-center">Prepared By</th>
                                             </tr>
                                         </thead>
@@ -159,7 +175,10 @@
                                             <div class="col-sm-4">
                                                 <div class="form-group">
                                                     <label>Document No.</label>
-                                                    <input type="text" class="form-control" name="document_no" id="documentNo" required>
+                                                    {{-- Options come from get_csr_document_list; Title and Rev No. are auto-filled from the selection --}}
+                                                    <select class="form-control select2bs5 selectDocumentNo" name="document_no" id="documentNo" required>
+                                                        <option value="" disabled selected> Select Document No. </option>
+                                                    </select>
                                                 </div>
                                             </div>
                                             <div class="col-sm-4">

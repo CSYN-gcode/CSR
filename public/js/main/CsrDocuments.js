@@ -4,6 +4,40 @@
         3: () => ({ $scope: $('#formCSRReviewStaff'), ui: [$('#cardQasDcc')] }),
         4: () => ({ $scope: $('#formCSRReviewStaff'), ui: [$('#cardReviewStaff')] }),
     };
+
+/* ---------- Status tabs (Pending / Active / Obsolete) ---------- */
+
+const CSR_TABS = ['pending', 'active', 'obsolete'];
+const CSR_TAB_STORAGE_KEY = 'csrDocumentsTab';
+
+// localStorage can be blocked (private mode, policies), so always fall back to Pending
+function getSavedCSRTab() {
+    try {
+        const tab = localStorage.getItem(CSR_TAB_STORAGE_KEY);
+        return CSR_TABS.includes(tab) ? tab : 'pending';
+    } catch (e) {
+        return 'pending';
+    }
+}
+
+function saveCSRTab(tab) {
+    try {
+        localStorage.setItem(CSR_TAB_STORAGE_KEY, tab);
+    } catch (e) {
+        // Not persisted; the tab still works for this page view
+    }
+}
+
+function getActiveCSRTab() {
+    return $('#csrStatusTabs .nav-link.active').data('tab') || 'pending';
+}
+
+function setActiveCSRTab(tab) {
+    $('#csrStatusTabs .nav-link').each(function () {
+        const isActive = $(this).data('tab') === tab;
+        $(this).toggleClass('active', isActive).attr('aria-selected', String(isActive));
+    });
+}
     
 $(document).ready(function () {
     // --------------------------------------
@@ -12,6 +46,7 @@ $(document).ready(function () {
     const $table = $('#tblCSR');                                    //table for csr_document
     const $modal = $('#modalCSR');                                  //modal for csr_document
     const $addButtonCSR = $('#btnShowAddCSR');                      //button for adding csr_document
+    setActiveCSRTab(getSavedCSRTab());                              //before the table's first request
     const dtCSR = initCSRTable($table);
     const $exportReportButton = $('#btnShowExportReportModal');
 
@@ -106,6 +141,8 @@ function resetCSR(formSelector, formPart2Selector) {
     setFormDisabled($form, false);
     toggleElements($form, '#btnSubmitCSRPart1', true);   // un-hide + enable
     $form.find('#txtCSRId').val('');                      // reset() doesn't clear hidden inputs
+    $form.find('#documentNo').html('<option value="" disabled selected> Select Document No. </option>');
+    $form.find('#selectRecipients').empty();
  
     ['pdf', 'excel'].forEach((key) => resetReuploadUI($form, key, { required: true }));
     resetAttachmentDiv($form, 'pdfAttachmentDiv',   'CSR MANUAL (PDF)');
@@ -116,6 +153,7 @@ function resetCSR(formSelector, formPart2Selector) {
     setFormDisabled($formPart2, false);
     toggleElements($formPart2, '#btnSubmitCSRPart2', true);
     $formPart2.find('#txtCSRIdReviewStaff, #txtCSREvidenceIdReviewStaff').val('');
+    $formPart2.find('#sectionHead').empty();
  
     ['reviewPdf', 'reviewExcel', 'reviewImage'].forEach((key) => resetReuploadUI($formPart2, key));
     resetAttachmentDiv($formPart2, 'reviewPdfAttachmentDiv',   'Review Training Records (PDF)');
@@ -189,12 +227,18 @@ function initCSRTable($table, url = 'view_csr_document') {
     return $table.DataTable({
         processing: true,
         serverSide: true,
-        ajax: { url: url },
+        ajax: {
+            url: url,
+            data: function (d) {
+                d.tab = getActiveCSRTab();
+            }
+        },
         fixedHeader: true,
         columns: [
             { data: 'action', orderable: false, searchable: false },
             { data: 'status_label' },
             { data: 'control_no' },
+            { data: 'document_no', defaultContent: 'N/A' },
             { data: 'customer_info.customer_name' },
             { data: 'business_process' },
             { data: 'date_applied_label' },
@@ -210,9 +254,30 @@ function initCSRTable($table, url = 'view_csr_document') {
  */
 function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, $exportReportButton) {
 
+    // Status tabs: reload from page 1, keeping the search text and sort order
+    $('#csrStatusTabs').on('click', '.nav-link', function () {
+        const tab = $(this).data('tab');
+        if (tab === getActiveCSRTab()) return;
+
+        setActiveCSRTab(tab);
+        saveCSRTab(tab);
+        dtCSR.ajax.reload();
+    });
+
+    // Document No. fills the readonly Title and Rev No. (the server re-fetches both on save)
+    $form.on('change', '#documentNo', function () {
+        const $selected = $(this).find('option:selected');
+        fillFields($form, {
+            '#documentTitle': $selected.data('title'),
+            '#revNo':         $selected.data('rev'),
+        });
+    });
+
     $addButtonCSR.on('click', function () {
         resetCSR($form, $formPart2);
         getCustomerName($('.selectCustomer'));
+        getCSRDocumentNoList($form.find('#documentNo'));
+        getCSREmailRecipients($form.find('#selectRecipients'));
 
         setFormDisabled($form, false);
         setFormDisabled($formPart2, true);
@@ -747,6 +812,8 @@ function saveCSR($form, $modal, dtCSR) {
                 $modal.modal('hide');
                 $form[0].reset();
                 showSuccess('Successfully saved!');
+            } else if (response.error) {
+                showValidationErrors(response.error);   // e.g. duplicate Document No. + Rev No.
             }
         },
         error: function (xhr) {
@@ -911,14 +978,24 @@ function populatePart1(response, $form) {
     });
  
     getCustomerName($('.selectCustomer'), response.customer_info.id);
+    getCSREmailRecipients($form.find('#selectRecipients'), response.email_recipients_info ?? []);
+
+    // Document No. / Title / Rev No. are fixed after ADD: show the saved value only, never editable
+    $form.find('#documentNo')
+        .empty()
+        .append($('<option>', { value: response.document_no ?? '', text: response.document_no ?? 'N/A', selected: true })
+            .data({ title: response.document_title, rev: response.revision_no }))
+        .prop('disabled', true);
  
     fillFields($form, {
         '#txtCSRId':           response.id,
         '#controlNo':          response.control_no,
+        '#documentTitle':      response.document_title,
         '#dateApplied':        response.date_applied,
         '#revNo':              response.revision_no,
         '#businessProcess':    response.business_process,
         '#changeDescription':  response.change_description,
+        '#reviewDueDate':      response.review_due_date,
         '#pdfAttachmentFileName':   response.pdf_attachment_info?.original_name,
         '#excelAttachmentFileName': response.excel_attachment_info?.original_name,
         '#preparedByName':     response.prepared_by_info.name,
@@ -930,6 +1007,7 @@ function populatePart2(response, $formPart2) {
     $formPart2.find('#txtCSRIdReviewStaff').val(response.id);
  
     const review = response.review_info;
+    getCSRSectionHeads($formPart2.find('#sectionHead'), review?.section_head_info ?? null);
     if (response.status >= 2 && review){   
         ['reviewPdf', 'reviewExcel', 'reviewImage'].forEach((key) => setupReuploadUI($formPart2, key));
     
@@ -1309,47 +1387,98 @@ function updateCSRStatus(id, dtCSR, updateStatusTo = null, $modal = null) {
         },
         error: function (xhr) {
             console.error('Status update failed:', xhr.responseText);
-            showError('Failed to update status.');
+            showError(xhr.responseJSON?.message || 'Failed to update status.');
+        }
+    });
+}
+
+// confirmAction, showSuccess, showError, showValidationErrors: see Common.js
+
+/* ---------- Dropdowns ---------- */
+
+/**
+ * Document No. list for ADD. Each option carries its title/rev for the readonly fields.
+ */
+function getCSRDocumentNoList($select) {
+    $select.html('<option value="" disabled selected>--Loading--</option>');
+
+    $.ajax({
+        method: 'get',
+        url: 'get_csr_document_list',
+        dataType: 'json',
+        success: function (response) {
+            $select.html('<option value="" disabled selected> Select Document No. </option>');
+
+            response.forEach((doc) => {
+                $('<option>', { value: doc.document_no, text: `${doc.document_no} - ${doc.title}` })
+                    .data({ title: doc.title, rev: doc.rev_no })
+                    .appendTo($select);
+            });
+
+            $select.trigger('change');
+        },
+        error: function (xhr) {
+            $select.html('<option value="" disabled selected> -- Reload Again -- </option>');
+            console.error('Document No. list failed:', xhr.responseText);
         }
     });
 }
 
 /**
- * SweetAlert confirmation
+ * Active YEC email recipients. Saved recipients stay listed and selected even if disabled since.
  */
-function confirmAction(message, callback) {
-    Swal.fire({
-        text: message,
-        icon: 'warning',
-        showCancelButton: true,
-        confirmButtonColor: '#3085d6',
-        cancelButtonColor: '#d33',
-        confirmButtonText: 'Yes'
-    }).then((result) => {
-        if (result.isConfirmed) callback();
+function getCSREmailRecipients($select, savedRecipients = []) {
+    $select.empty();
+
+    $.ajax({
+        method: 'get',
+        url: 'get_csr_email_recipients',
+        dataType: 'json',
+        success: function (response) {
+            const savedIds = savedRecipients.map((recipient) => String(recipient.id));
+            const missingSaved = savedRecipients.filter((saved) => !response.some((recipient) => String(recipient.id) === String(saved.id)));
+
+            response.concat(missingSaved).forEach((recipient) => {
+                $('<option>', { value: recipient.id, text: `${recipient.name} <${recipient.email}> (${recipient.section})` }).appendTo($select);
+            });
+
+            $select.val(savedIds).trigger('change');
+        },
+        error: function (xhr) {
+            console.error('Email recipients list failed:', xhr.responseText);
+            showError('Failed to load email recipients.');
+        }
     });
 }
 
 /**
- * SweetAlert success helper
+ * Active Section Heads (position 3). A saved Section Head stays listed and selected even if disabled since.
  */
-function showSuccess(message) {
-    Swal.fire({
-        icon: 'success',
-        text: message,
-        timer: 1500,
-        showConfirmButton: false
-    });
-}
+function getCSRSectionHeads($select, savedSectionHead = null) {
+    $select.html('<option value="" disabled selected>--Loading--</option>');
 
-/**
- * SweetAlert error helper
- */
-function showError(message) {
-    Swal.fire({
-        icon: 'error',
-        text: message,
-        timer: 2000,
-        showConfirmButton: false
+    $.ajax({
+        method: 'get',
+        url: 'get_csr_section_heads',
+        dataType: 'json',
+        success: function (response) {
+            $select.html('<option value="" disabled selected> Select Section Head </option>');
+
+            const isSavedMissing = savedSectionHead && !response.some((user) => String(user.id) === String(savedSectionHead.id));
+            const users = isSavedMissing ? response.concat([savedSectionHead]) : response;
+
+            users.forEach((user) => {
+                $('<option>', { value: user.id, text: user.section ? `${user.name} (${user.section})` : user.name }).appendTo($select);
+            });
+
+            if (savedSectionHead) {
+                $select.val(String(savedSectionHead.id));
+            }
+            $select.trigger('change');
+        },
+        error: function (xhr) {
+            $select.html('<option value="" disabled selected> -- Reload Again -- </option>');
+            console.error('Section Head list failed:', xhr.responseText);
+        }
     });
 }

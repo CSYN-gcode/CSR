@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\CsrAttachments;
 use App\Models\Customers;
 use App\Models\CsrEvidences;
+use App\Models\YecEmailRecipients;
 
 class CsrDocuments extends Model
 {
@@ -31,6 +32,10 @@ class CsrDocuments extends Model
 
     public function review_info(){
         return $this->hasOne(CsrEvidences::class, 'csr_id', 'id')->whereNull('deleted_at');
+    }
+
+    public function email_recipients_info(){
+        return $this->belongsToMany(YecEmailRecipients::class, 'csr_email_recipients', 'csr_id', 'recipient_id');
     }
 
 }

@@ -81,6 +81,9 @@ Route::controller(CsrDocumentController::class)->group(function () {
     Route::get('/download_file/{id}/{type}', 'downloadFile')->name('download_file');
     Route::get('/download_evidence_file/{id}/{type}', 'downloadEvidenceFile')->name('download_evidence_file');
     Route::get('/view_images', 'viewImages')->name('view_images');
+    Route::get('/get_csr_document_list', 'getCsrDocumentList')->name('get_csr_document_list');
+    Route::get('/get_csr_email_recipients', 'getCsrEmailRecipients')->name('get_csr_email_recipients');
+    Route::get('/get_csr_section_heads', 'getCsrSectionHeads')->name('get_csr_section_heads');
     // Route::get('/export_excel', 'exportExcel')->name('export_excel');
     // Route::get('/get_count_no_of_occurrence', 'getCountOfNoOfOccurrence')->name('get_count_no_of_occurrence');
     // Route::get('/get_device_name', 'getDeviceName')->name('get_device_name');

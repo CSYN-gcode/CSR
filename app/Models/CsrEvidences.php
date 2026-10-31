@@ -15,6 +15,10 @@ class CsrEvidences extends Model
         return $this->hasOne(User::class, 'id', 'reviewed_by');
     }
 
+    public function section_head_info(){
+        return $this->hasOne(User::class, 'id', 'section_head');
+    }
+
     public function review_pdf_info(){
         return $this->hasOne(CsrEvidenceFiles::class, 'evidence_id', 'id')->where('file_type', 'pdf');
     }

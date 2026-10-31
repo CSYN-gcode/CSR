@@ -10,10 +10,13 @@ use App\Models\CsrAttachments;
 use App\Models\CsrEvidences;
 use App\Models\CsrEvidenceFiles;
 use App\Models\CsrApprovals;
+use App\Models\YecEmailRecipients;
+use App\Services\CsrDocumentLookupService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 
 use Maatwebsite\Excel\Facades\Excel;
 // use App\Exports\ExportCsrDocument;
@@ -28,12 +31,43 @@ class CsrDocumentController extends Controller
                 </button>";
     }
 
+    /**
+     * Tab filter for the CSR list (calculated, not stored):
+     *   pending  - every status except 6 (Done), including 3 (Cancelled)
+     *   active   - status 6 rows with no newer status 6 row for the same document_no
+     *   obsolete - status 6 rows that have a newer status 6 row for the same document_no
+     * "Newer" = higher id. rev_no is never compared.
+     * A NULL document_no never matches "newer.document_no = csr_documents.document_no",
+     * so those rows are always Active once Done.
+     */
+    private function applyStatusTabFilter($query, $tab){
+        $newerCompletedRevision = function ($sub) {
+            $sub->select(DB::raw(1))
+                ->from('csr_documents as newer')
+                ->whereColumn('newer.document_no', 'csr_documents.document_no')
+                ->whereColumn('newer.id', '>', 'csr_documents.id')
+                ->where('newer.status', 6)
+                ->whereNull('newer.deleted_at');
+        };
+
+        if ($tab === 'active') {
+            $query->where('csr_documents.status', 6)->whereNotExists($newerCompletedRevision);
+        } else if ($tab === 'obsolete') {
+            $query->where('csr_documents.status', 6)->whereExists($newerCompletedRevision);
+        } else { // pending (default, also for unknown values)
+            $query->where('csr_documents.status', '<>', 6);
+        }
+
+        return $query;
+    }
+
     public function viewCsrDocumentInfo(Request $request){
         $globalUser = session('global_user');
         // $position = optional($globalUser)->position;
         // return $position;
         // $csr_details = CsrDocuments::with(['prepared_by_info'])->orderBy('id', 'DESC')->get();
-        $csr_details = CsrDocuments::with(['customer_info','prepared_by_info','review_info'])->whereNull('deleted_at')->orderBy('id', 'DESC')->get();
+        $csr_query = CsrDocuments::with(['customer_info','prepared_by_info','review_info'])->whereNull('csr_documents.deleted_at');
+        $csr_details = $this->applyStatusTabFilter($csr_query, $request->input('tab', 'pending'))->orderBy('csr_documents.id', 'DESC')->get();
 
         return DataTables::of($csr_details)
         ->addColumn('action', function($csr_details) use ($globalUser){
@@ -98,7 +132,7 @@ class CsrDocumentController extends Controller
             $result .= "<center>";
 
             if($csr_details->status == 1){
-                $result .= "<span class='badge rounded-pill bg-info'>Pending</gspan>";
+                $result .= "<span class='badge rounded-pill bg-info'>Pending</span>";
             }else if($csr_details->status == 3){
                 $result .= "<span class='badge rounded-pill bg-danger'>Cancelled</span>";
             }else if($csr_details->status == 2){
@@ -130,24 +164,28 @@ class CsrDocumentController extends Controller
         ->make(true);
     }
 
-    public function addCsrDocumentInfo(Request $request){
+    public function addCsrDocumentInfo(Request $request, CsrDocumentLookupService $documentLookup){
         $globalUser = session('global_user');
         $process = $request->process;
         
         if ($process === 'qas_dcc') {
+            $isEdit = isset($request->csr_document_id);
 
             $validation = [
                 'customer' => 'required',
                 'business_process' => 'required',
                 'date_applied' => 'required',
-                'rev_no' => 'required',
                 'change_description' => 'required',
+                'review_due_date' => 'required|date',
+                'recipients' => 'required|array|min:1',
+                'recipients.*' => 'exists:yec_email_recipients,id',
 
-                'pfd_attachment' => [
+                'pdf_attachment' => [
                     'nullable',
                     'file',
                     'mimes:pdf',
-                    'max:10240',
+                    'mimetypes:application/pdf',
+                    'max:10240', // KB = 10 MB
                 ],
 
                 'excel_attachment' => [
@@ -161,32 +199,74 @@ class CsrDocumentController extends Controller
                 // 'remarks' => 'required'
             ];
 
+            // Document No. is only chosen on ADD; it can't be changed on EDIT
+            if (!$isEdit) {
+                $validation['document_no'] = 'required';
+            }
+
+            $messages = [
+                'pdf_attachment.uploaded'  => 'The CSR Manual (PDF) failed to upload. It may be larger than the server allows.',
+                'pdf_attachment.file'      => 'The CSR Manual (PDF) must be a file.',
+                'pdf_attachment.mimes'     => 'The CSR Manual must be a PDF file (.pdf).',
+                'pdf_attachment.mimetypes' => 'The CSR Manual must be a PDF file (.pdf).',
+                'pdf_attachment.max'       => 'The CSR Manual (PDF) may not be larger than 10 MB.',
+            ];
+
             $data = $request->all();
-            $validator = Validator::make($data, $validation);
+            $validator = Validator::make($data, $validation, $messages);
 
             if ($validator->fails()) {
                 return response()->json(['result' => '0', 'error' => $validator->messages()]);
             }else{
-                DB::beginTransaction();
+                $document = null;
 
-                try{
-                    // Control Number Generation
-                    $control_number = '';
-                    $year2 = date('Y');
-                    $counter = 0;
+                if (!$isEdit) {
+                    // Title and Rev No. always come from the lookup, never from the (readonly) posted fields
+                    $document = $documentLookup->find($request->document_no);
 
-                    $csr_document = CsrDocuments::select('control_no')->whereNull('deleted_at')->whereYear('created_at', $year2)->orderBy('id', 'desc')->first();
-
-                    if($csr_document != null){
-                        $control_number = $csr_document->control_no;
-                        $number = explode('-', $control_number);
-                        $counter = intval($number[1]) + 1;
-                    }else{
-                        $counter = 1;
+                    if ($document === null) {
+                        return response()->json(['result' => '0', 'error' => ['document_no' => ['The selected Document No. was not found.']]]);
                     }
 
-                    //AUTO GENERATED AIDRC CONTROL NUMBER
-                    $control_number = date('my')."-".str_pad($counter, 3, "0", STR_PAD_LEFT);
+                    // Friendly early message only; the unique active_revision_key column is what guarantees it
+                    $isDuplicate = CsrDocuments::whereNull('deleted_at')
+                        ->whereRaw('UPPER(document_no) = ?', [strtoupper($document['document_no'])])
+                        ->whereRaw('UPPER(revision_no) = ?', [strtoupper($document['rev_no'])])
+                        ->where('status', '<>', 3)
+                        ->exists();
+
+                    if ($isDuplicate) {
+                        return response()->json(['result' => '0', 'error' => ['document_no' => ["Document No. {$document['document_no']} Rev. {$document['rev_no']} already exists."]]]);
+                    }
+                }
+
+                DB::beginTransaction();
+                $oldFilesToDelete = []; // removed only after the commit succeeds
+                $newStoredFiles = [];   // removed if the save fails
+
+                try{
+                    if ($isEdit) {
+                        // EDIT keeps the row's own control number (also used to name uploaded files)
+                        $control_number = CsrDocuments::where('id', $request->csr_document_id)->value('control_no');
+                    } else {
+                        // Control Number Generation
+                        $control_number = '';
+                        $year2 = date('Y');
+                        $counter = 0;
+
+                        $csr_document = CsrDocuments::select('control_no')->whereNull('deleted_at')->whereYear('created_at', $year2)->orderBy('id', 'desc')->first();
+
+                        if($csr_document != null){
+                            $control_number = $csr_document->control_no;
+                            $number = explode('-', $control_number);
+                            $counter = intval($number[1]) + 1;
+                        }else{
+                            $counter = 1;
+                        }
+
+                        //AUTO GENERATED AIDRC CONTROL NUMBER
+                        $control_number = date('my')."-".str_pad($counter, 3, "0", STR_PAD_LEFT);
+                    }
 
                     // $process = $request->process;
 
@@ -198,12 +278,10 @@ class CsrDocumentController extends Controller
                             'customer_name' => $request->customer,
                             'business_process' => $request->business_process,
                             'date_applied' => $request->date_applied,
-                            'revision_no' => $request->rev_no,
                             'change_description' => $request->change_description,
+                            'review_due_date' => $request->review_due_date,
                             'prepared_by' => $globalUser->id,
                             'remarks' => $request->remarks,
-                            'created_by' => $globalUser->id,
-                            'created_at' => now(),
                         );
 
                         if(isset($request->csr_document_id)){ // EDIT
@@ -212,9 +290,28 @@ class CsrDocumentController extends Controller
                             $csr_document_id = $request->csr_document_id;
                             CsrDocuments::where('id', $request->csr_document_id)->update($csr_data_array);
                         }else{ // ADD
+                            $csr_data_array['created_by'] = $globalUser->id;
+                            $csr_data_array['created_at'] = now();
                             $csr_data_array['control_no'] = $control_number;
+                            $csr_data_array['document_no'] = $document['document_no'];
+                            $csr_data_array['document_title'] = $document['title'];
+                            $csr_data_array['revision_no'] = $document['rev_no'];
                             $csr_document_id = CsrDocuments::insertGetId($csr_data_array);
                         }
+
+                        // Email recipients: replace the whole selection on every save
+                        DB::table('csr_email_recipients')->where('csr_id', $csr_document_id)->delete();
+
+                        $recipient_rows = [];
+                        foreach (array_unique($request->recipients) as $recipient_id) {
+                            $recipient_rows[] = [
+                                'csr_id' => $csr_document_id,
+                                'recipient_id' => $recipient_id,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ];
+                        }
+                        DB::table('csr_email_recipients')->insert($recipient_rows);
 
                         $attachments = [];
                         if ($request->hasFile('pdf_attachment')) {
@@ -224,16 +321,13 @@ class CsrDocumentController extends Controller
                                 ->first();
 
                             if ($existingPdf) {
-                                $path = 'public/file_attachments/' . $existingPdf->file_name;
-
-                                if (Storage::exists($path)) {
-                                    Storage::delete($path);
-                                }
+                                $oldFilesToDelete[] = 'public/file_attachments/' . $existingPdf->file_name;
 
                                 DB::table('csr_attachments')->where('id', $existingPdf->id)->delete();
                             }
 
                             $pdf = $this->uploadFile($request->file('pdf_attachment'), $control_number . '_pdf');
+                            $newStoredFiles[] = $pdf['path'];
 
                             $attachments[] = [
                                 'csr_id' => $csr_document_id,
@@ -252,16 +346,13 @@ class CsrDocumentController extends Controller
                                 ->first();
 
                             if ($existingExcel) {
-                                $path = 'public/file_attachments/' . $existingExcel->file_name;
-
-                                if (Storage::exists($path)) {
-                                    Storage::delete($path);
-                                }
+                                $oldFilesToDelete[] = 'public/file_attachments/' . $existingExcel->file_name;
 
                                 DB::table('csr_attachments')->where('id', $existingExcel->id)->delete();
                             }
 
                             $excel = $this->uploadFile($request->file('excel_attachment'), $control_number . '_excel');
+                            $newStoredFiles[] = $excel['path'];
 
                             $attachments[] = [
                                 'csr_id' => $csr_document_id,
@@ -279,10 +370,27 @@ class CsrDocumentController extends Controller
                         }
 
                         DB::commit();
+                        $this->deleteStoredFiles($oldFilesToDelete);
                     return response()->json(['result' => 1, 'msg' => 'Transaction Succesful']);
-                }catch(Exemption $e){
+                }catch(\Throwable $e){
                     DB::rollback();
-                    return $e;
+                    $this->deleteStoredFiles($newStoredFiles);
+
+                    // Lost the race against another save of the same Document No. + Rev No.
+                    if ($document !== null && $this->isDuplicateKeyError($e)) {
+                        return response()->json(['result' => '0', 'error' => ['document_no' => ["Document No. {$document['document_no']} Rev. {$document['rev_no']} already exists."]]]);
+                    }
+
+                    \Log::error('CSR document save failed', [
+                        'error' => $e->getMessage(),
+                        'line' => $e->getLine(),
+                        'file' => $e->getFile(),
+                    ]);
+
+                    return response()->json([
+                        'result' => '0',
+                        'message' => 'Failed to save CSR document.',
+                    ], 500);
                 }
             }
 
@@ -300,6 +408,7 @@ class CsrDocumentController extends Controller
             $validation = [
                 'csr_document_id' => 'required',
                 'review_date' => 'required',
+                'section_head' => 'required|exists:users,id',
                 'review_pdf_attachment' => [
                     'nullable',
                     'file',
@@ -327,6 +436,8 @@ class CsrDocumentController extends Controller
                 return response()->json(['result' => '0', 'error' => $validator->messages()]);
             }else{
                 DB::beginTransaction();
+                $oldFilesToDelete = []; // removed only after the commit succeeds
+                $newStoredFiles = [];   // removed if the save fails
 
                 try{
                     $control_number = CsrDocuments::where('id', $request->csr_document_id)->value('control_no');
@@ -338,6 +449,7 @@ class CsrDocumentController extends Controller
                             'csr_id' => $request->csr_document_id,
                             'reviewed_by' => $globalUser->id,
                             'date_reviewed' => $request->review_date,
+                            'section_head' => $request->section_head,
                             'remarks' => $request->review_remarks,
                         );
 
@@ -360,16 +472,13 @@ class CsrDocumentController extends Controller
                                 ->first();
 
                             if ($existingPdf) {
-                                $path = 'public/file_attachments/' . $existingPdf->file_name;
-
-                                if (Storage::exists($path)) {
-                                    Storage::delete($path);
-                                }
+                                $oldFilesToDelete[] = 'public/file_attachments/' . $existingPdf->file_name;
 
                                 DB::table('csr_evidence_files')->where('id', $existingPdf->id)->delete();
                             }
 
                             $review_pdf = $this->uploadFile($request->file('review_pdf_attachment'), $control_number . '_pdf');
+                            $newStoredFiles[] = $review_pdf['path'];
 
                             $csr_evidence_files[] = [
                                 'evidence_id' => $csr_evidence_id,
@@ -388,16 +497,13 @@ class CsrDocumentController extends Controller
                                 ->first();
 
                             if ($existingExcel) {
-                                $path = 'public/file_attachments/' . $existingExcel->file_name;
-
-                                if (Storage::exists($path)) {
-                                    Storage::delete($path);
-                                }
+                                $oldFilesToDelete[] = 'public/file_attachments/' . $existingExcel->file_name;
 
                                 DB::table('csr_evidence_files')->where('id', $existingExcel->id)->delete();
                             }
 
                             $review_excel = $this->uploadFile($request->file('review_excel_attachment'), $control_number . '_excel');
+                            $newStoredFiles[] = $review_excel['path'];
 
                             $csr_evidence_files[] = [
                                 'evidence_id' => $csr_evidence_id,
@@ -417,13 +523,9 @@ class CsrDocumentController extends Controller
                                 ->where('file_type', 'image')
                                 ->get();
 
-                            // Delete existing image files
+                            // Existing image files are deleted after the commit
                             foreach ($existingImages as $existingImage) {
-                                $path = 'public/file_attachments/' . $existingImage->file_name;
-
-                                if (Storage::exists($path)) {
-                                    Storage::delete($path);
-                                }
+                                $oldFilesToDelete[] = 'public/file_attachments/' . $existingImage->file_name;
                             }
 
                             // Delete existing image records
@@ -438,6 +540,7 @@ class CsrDocumentController extends Controller
                                     $imageFile,
                                     $control_number . '_image'
                                 );
+                                $newStoredFiles[] = $review_image['path'];
 
                                 $csr_evidence_files[] = [
                                     'evidence_id' => $csr_evidence_id,
@@ -456,10 +559,22 @@ class CsrDocumentController extends Controller
                         }
 
                     DB::commit();
+                    $this->deleteStoredFiles($oldFilesToDelete);
                     return response()->json(['result' => 1, 'msg' => 'Transaction Succesful']);
-                }catch(Exemption $e){
+                }catch(\Throwable $e){
                     DB::rollback();
-                    return $e;
+                    $this->deleteStoredFiles($newStoredFiles);
+
+                    \Log::error('CSR review save failed', [
+                        'error' => $e->getMessage(),
+                        'line' => $e->getLine(),
+                        'file' => $e->getFile(),
+                    ]);
+
+                    return response()->json([
+                        'result' => '0',
+                        'message' => 'Failed to save CSR review.',
+                    ], 500);
                 }
             }
         }
@@ -470,13 +585,30 @@ class CsrDocumentController extends Controller
             'pdf_attachment_info',
             'excel_attachment_info',
             'prepared_by_info',
+            'email_recipients_info',
             // 'review_info',
             'review_info.review_pdf_info',
             'review_info.review_excel_info',
             'review_info.review_image_info',
-            'review_info.reviewed_by_info'
+            'review_info.reviewed_by_info',
+            'review_info.section_head_info'
         ])->where('id', $request->id)->first();
         // return CsrDocuments::where('id', $request->id)->first();
+    }
+
+    // Document No. dropdown (Title and Rev No. are auto-filled from the same entry)
+    public function getCsrDocumentList(CsrDocumentLookupService $documentLookup){
+        return response()->json($documentLookup->all());
+    }
+
+    // Lives here (not in YecEmailRecipientsController) so it isn't limited to that module's positions
+    public function getCsrEmailRecipients(Request $request){
+        return YecEmailRecipients::where('status', 0)->orderBy('name')->get(['id', 'name', 'email', 'section']);
+    }
+
+    // Users with position 3 (Section Head)
+    public function getCsrSectionHeads(Request $request){
+        return User::where('position', '3')->where('status', 0)->orderBy('name')->get(['id', 'name', 'section']);
     }
 
     public function updateCsrDocumentStatus(Request $request){
@@ -499,6 +631,14 @@ class CsrDocumentController extends Controller
         } catch (\Throwable $e) { // ✅ catch everything including DB errors
             DB::rollBack(); // ✅ rollback only if it fails
 
+            // e.g. Enable on a Cancelled row while another non-cancelled row has the same Document No. + Rev No.
+            if ($this->isDuplicateKeyError($e)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Another CSR with the same Document No. and Rev No. is already in use. Cancel it first.',
+                ], 409);
+            }
+
             // log the error so you can see what’s happening
             \Log::error('CSR status update failed', [
                 'error' => $e->getMessage(),
@@ -519,12 +659,9 @@ class CsrDocumentController extends Controller
 
         // Extract name + extension
         $originalName = $file->getClientOriginalName();
-        $nameOnly = pathinfo($originalName, PATHINFO_FILENAME);
         $extension = strtolower($file->getClientOriginalExtension());
-        // Sanitize filename
-        $cleanName = preg_replace('/[^A-Za-z0-9_-]/', '_', $nameOnly);
-        // Generate system filename
-        $storedFilename = $prefix . '_' . $cleanName . '_' . now()->format('YmdHis') . '.' . $extension;
+        // Generate system filename (the user's file name is only kept in original_name, for the UI)
+        $storedFilename = $prefix . '_' . now()->format('YmdHis') . '_' . Str::random(8) . '.' . $extension;
         // Store file
         $path = $file->storeAs('public/file_attachments', $storedFilename);
 
@@ -534,6 +671,20 @@ class CsrDocumentController extends Controller
             'path' => $path,
             'extension' => $extension
         ];
+    }
+
+    // Deletes files by storage path (uploadFile()['path'] style); missing files are skipped
+    private function deleteStoredFiles(array $paths){
+        foreach ($paths as $path) {
+            if ($path && Storage::exists($path)) {
+                Storage::delete($path);
+            }
+        }
+    }
+
+    // MySQL 1062 = duplicate entry for a unique key (here: csr_documents.active_revision_key)
+    private function isDuplicateKeyError(\Throwable $e){
+        return $e instanceof \Illuminate\Database\QueryException && (int) ($e->errorInfo[1] ?? 0) === 1062;
     }
 
     //====================================== DOWNLOAD FILE ======================================
