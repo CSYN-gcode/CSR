@@ -29,7 +29,7 @@
                 </li>
 
                 @php
-                    // Allowed positions 0-ISS, 2-QC Supervisor, 3-Section Head
+                    // Allowed positions 0-Admin, 2-Review Staff, 3-Section Head (labels: config/csr.php 'positions')
                     $canManageData = $globalUser && in_array( $globalUser->position, [0,2,3]);
                     // Allowed positions 0-Admin, 1-QAS DCC, 4-QAS Validator
                     $canManageYec = \App\Http\Controllers\YecEmailRecipientsController::canAccess($globalUser);

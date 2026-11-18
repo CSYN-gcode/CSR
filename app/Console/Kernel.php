@@ -16,6 +16,13 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule)
     {
         // $schedule->command('inspire')->hourly();
+
+        // One email per overdue CSR, every day at 08:00 app time (Asia/Manila), whatever the server's own timezone.
+        // Needs the server cron: * * * * * cd <app path> && php artisan schedule:run
+        $schedule->command('csr:notify-overdue')
+            ->dailyAt('08:00')
+            ->timezone(config('app.timezone'))
+            ->withoutOverlapping();
     }
 
     /**

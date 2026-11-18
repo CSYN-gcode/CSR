@@ -90,6 +90,12 @@
                                     </li>
                                 </ul>
 
+                                {{-- Dashboard card filter (csr_documents?tab=pending&filter=...); shown by CsrDocuments.js --}}
+                                <div class="mb-3 d-none" id="csrListFilterBar">
+                                    <span class="badge bg-dark p-2 mr-2">Filter: <span id="csrListFilterLabel"></span></span>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" id="btnClearCSRListFilter">&times; Clear filter</button>
+                                </div>
+
                                 <div class="table-responsive">
                                     <table id="tblCSR" class="table table-bordered table-striped table-hover" style="width: 100%;">
                                         <thead>
@@ -101,7 +107,7 @@
                                                 <th style="width: 10%;" class="text-center">Customer Name</th>
                                                 <th style="width: 10%;"  class="text-center">Business Process</th>
                                                 <th style="width: 10%;" class="text-center">Date Applied</th>
-                                                <th style="width: 5%;" class="text-center">Rev No.</th>
+                                                <th style="width: 5%;" class="text-center">Document Rev No.</th>
                                                 <th style="width: 15%;" class="text-center">Change Description</th>
                                                 <th style="width: 20%;" class="text-center">Prepared By</th>
                                             </tr>
@@ -141,6 +147,9 @@
 
                 <div class="modal-body">
 
+                    {{-- Latest disapproval: shown at status 5 and after a resubmission (renderCSRDisapprovalNotice in CsrDocuments.js) --}}
+                    <div class="alert d-none mb-3" id="csrDisapprovalNotice" role="alert"></div>
+
                     <!-- ===================================================== -->
                     <!-- QAS DCC -->
                     <!-- ===================================================== -->
@@ -160,6 +169,8 @@
                                     @csrf
                                     <input type="hidden" name="process" value="qas_dcc">
                                     <input type="hidden" id="txtCSRId" name="csr_document_id">
+                                    {{-- Status the modal was opened with; the server answers 409 if it changed since --}}
+                                    <input type="hidden" id="txtCSRLoadedStatus" name="loaded_status">
                                     <div class="modal-body">
                                         <div class="row">
                                             <div class="col-sm-6">
@@ -181,13 +192,13 @@
                                                     </select>
                                                 </div>
                                             </div>
-                                            <div class="col-sm-4">
+                                            <div class="col-sm-6">
                                                 <div class="form-group">
                                                     <label>Document Title</label>
                                                     <input type="text" class="form-control" name="document_title" id="documentTitle" readonly>
                                                 </div>
                                             </div>
-                                            <div class="col-sm-4">
+                                            <div class="col-sm-2">
 
                                                 <div class="form-group">
                                                     <label>Rev No.</label>
@@ -208,12 +219,12 @@
 
                                                 <div class="form-group">
                                                     <label>Business Process / Section</label>
-                                                    <select class="form-control" name="business_process" id="businessProcess" required>
-                                                        <option value="" disabled selected>Select Business Process / Section</option>
-                                                        <option value="TS">TS</option>
-                                                        <option value="CN">CN</option>
-                                                        <option value="PPD">PPD</option>
-                                                        <option value="YF">YF</option>
+                                                    {{-- One or more; options = config('csr.business_processes'), the same list the server accepts --}}
+                                                    {{-- Select2 is set up in CsrDocuments.js (dropdownParent = this form), not by the modal's .select2bs5 setup --}}
+                                                    <select class="form-control" name="business_process[]" id="businessProcess" multiple required data-placeholder="Select one or more Business Process / Section">
+                                                        @foreach (config('csr.business_processes', []) as $businessProcessOption)
+                                                            <option value="{{ $businessProcessOption }}">{{ $businessProcessOption }}</option>
+                                                        @endforeach
                                                     </select>
                                                 </div>
 
@@ -252,7 +263,7 @@
                                                     <input type="text" class="form-control d-none" name="pdf_attachment_filename" id="pdfAttachmentFileName" readonly>
                                                     <div class="form-group form-check d-none m-0" id="btnReuploadPdfTriggerDiv">
                                                         <input type="checkbox" class="form-check-input d-none" id="btnReuploadPdfTrigger">
-                                                        <label class="d-none" id="btnReuploadPdfTriggerLabel"> Re-upload PDF File</label>
+                                                        <label class="d-none" id="btnReuploadPdfTriggerLabel"> Re-upload CSR Manual - DCC (PDF)</label>
                                                     </div>
                                                 </div>
 
@@ -269,11 +280,11 @@
                                                 <!--EXCEL ATTACHMENT-->
                                                 <div class="form-group">
                                                     <div class="form-control-label" id="excelAttachmentDiv"></div>
-                                                    <input type="file" class="form-control" name="excel_attachment" id="excelAttachment" accept=".xlsx, .csv" required>
+                                                    <input type="file" class="form-control" name="excel_attachment" id="excelAttachment" accept=".xlsx,.xls" required>
                                                     <input type="text" class="form-control d-none" name="excel_attachment_filename" id="excelAttachmentFileName" readonly>
                                                     <div class="form-group form-check d-none m-0" id="btnReuploadExcelTriggerDiv">
                                                         <input type="checkbox" class="form-check-input d-none" id="btnReuploadExcelTrigger">
-                                                        <label class="d-none" id="btnReuploadExcelTriggerLabel"> Re-upload EXCEL File</label>
+                                                        <label class="d-none" id="btnReuploadExcelTriggerLabel"> Re-upload CSR Matrix - DCC (Excel)</label>
                                                     </div>
                                                 </div>
 
@@ -312,6 +323,7 @@
                                     @csrf
                                     <input type="hidden" name="csr_document_id" id="txtCSRIdReviewStaff">
                                     <input type="hidden" name="csr_evidence_id" id="txtCSREvidenceIdReviewStaff">
+                                    <input type="hidden" name="loaded_status" id="txtCSRLoadedStatusReviewStaff">
                                     <input type="hidden" name="process" value="review_staff">
 
                                     <div class="row">
@@ -349,7 +361,7 @@
                                                 <input type="text" class="form-control d-none" name="review_pdf_attachment_filename" id="reviewPdfAttachmentFileName" readonly>
                                                 <div class="form-group form-check d-none m-0" id="btnReuploadReviewPdfTriggerDiv">
                                                     <input type="checkbox" class="form-check-input d-none" id="btnReuploadReviewPdfTrigger">
-                                                    <label class="d-none" id="btnReuploadReviewPdfTriggerLabel"> Re-upload PDF File</label>
+                                                    <label class="d-none" id="btnReuploadReviewPdfTriggerLabel"> Re-upload Training Records - Review (PDF)</label>
                                                 </div>
                                             </div>
                                         </div>
@@ -367,11 +379,11 @@
                                         <div class="col-sm-6">
                                             <div class="form-group">
                                                 <div class="form-control-label" id="reviewExcelAttachmentDiv"></div>
-                                                <input type="file" class="form-control" name="review_excel_attachment" id="reviewExcelAttachment" accept=".xlsx, .csv" required>
+                                                <input type="file" class="form-control" name="review_excel_attachment" id="reviewExcelAttachment" accept=".xlsx,.xls" required>
                                                 <input type="text" class="form-control d-none" name="review_excel_attachment_filename" id="reviewExcelAttachmentFileName" readonly>
                                                 <div class="form-group form-check d-none m-0" id="btnReuploadReviewExcelTriggerDiv">
                                                     <input type="checkbox" class="form-check-input d-none" id="btnReuploadReviewExcelTrigger">
-                                                    <label class="d-none" id="btnReuploadReviewExcelTriggerLabel"> Re-upload EXCEL File</label>
+                                                    <label class="d-none" id="btnReuploadReviewExcelTriggerLabel"> Re-upload CSR Matrix - Review (Excel)</label>
                                                 </div>
                                             </div>
                                         </div>
@@ -410,7 +422,7 @@
                                         <div class="col-sm-6">
                                             <div class="form-group">
                                                 <label>Section Head</label>
-                                                <select class="form-control select2bs5 selectSectionHead" name="section_head" id="sectionHead" required></select>
+                                                <select class="form-control selectSectionHead" name="section_head" id="sectionHead" required></select>
                                             </div>
                                         </div>
 
@@ -430,6 +442,45 @@
                                         </button>
                                     </div>
                                 </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ===================================================== -->
+                    <!-- APPROVERS (csr_approvals, filled by renderCSRApprovers) -->
+                    <!-- ===================================================== -->
+
+                    <div class="card mb-3" id="cardApprovers">
+                        <div class="card-header p-2">
+                            <button type="button" class="btn btn-link btn-block text-left" data-bs-toggle="collapse" data-bs-target="#collapseApprovers" aria-expanded="true">
+                                <i class="fa fa-users mr-2"></i>
+                                <strong>Approvers</strong>
+                                <i class="fa fa-chevron-down float-right"></i>
+                            </button>
+                        </div>
+
+                        <div id="collapseApprovers" class="collapse show">
+                            <div class="card-body">
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-bordered mb-0">
+                                        <thead>
+                                            <tr>
+                                                {{-- csr_approvals.round: approval attempt, not the document's revision_no --}}
+                                                <th title="Approval attempt: 1 = first time sent for approval, 2 = after the first resubmission, and so on. This is not the Document Rev No.">
+                                                    Approval Rev. <i class="fa fa-info-circle"></i>
+                                                </th>
+                                                <th>Position</th>
+                                                <th>Approver</th>
+                                                <th>Decision</th>
+                                                <th>Date</th>
+                                                <th>Remarks</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="tblCSRApproversBody">
+                                            <tr><td colspan="6" class="text-center">No approval records</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     </div>

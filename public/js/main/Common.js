@@ -43,6 +43,16 @@ function showError(message) {
 }
 
 /**
+ * SweetAlert warning helper (stays open until closed, e.g. "Saved, but the email could not be sent.")
+ */
+function showWarning(message) {
+    Swal.fire({
+        icon: 'warning',
+        text: message
+    });
+}
+
+/**
  * SweetAlert for Laravel validator messages ({ field: [messages] })
  */
 function showValidationErrors(errors) {

@@ -125,10 +125,9 @@
                                     <label>Position</label>
                                     <select class="form-control" name="position" id="position" required>
                                         <option value="" disabled selected>Select Position</option>
-                                        <option value="0">Admin</option>
-                                        <option value="1">QAS DCC</option>
-                                        <option value="2">Review Staff</option>
-                                        <option value="3">Section Head</option>
+                                        @foreach (config('csr.positions') as $positionValue => $position)
+                                            <option value="{{ $positionValue }}">{{ $position['label'] }}</option>
+                                        @endforeach
                                     </select>
                                 </div>
                             </div>

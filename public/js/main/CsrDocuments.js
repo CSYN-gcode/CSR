@@ -38,6 +38,50 @@ function setActiveCSRTab(tab) {
         $(this).toggleClass('active', isActive).attr('aria-selected', String(isActive));
     });
 }
+
+/* ---------- Dashboard card filter (csr_documents?tab=pending&filter=...) ---------- */
+
+// Same keys as CsrDocumentController::applyListFilter; labels match the dashboard cards
+const CSR_LIST_FILTERS = {
+    pending_only: 'Pending (not yet submitted)',
+    overdue: 'Overdue (For Review / Disapproved)',
+    for_approval: 'For Approval',
+};
+let csrListFilter = null; // sent as "filter" with every table request
+
+function getCSRUrlParam(name) {
+    try {
+        return new URLSearchParams(window.location.search).get(name);
+    } catch (e) {
+        return null;
+    }
+}
+
+// A ?tab= from a dashboard link wins over the saved tab
+function getInitialCSRTab() {
+    const tab = getCSRUrlParam('tab');
+    return CSR_TABS.includes(tab) ? tab : getSavedCSRTab();
+}
+
+function getInitialCSRListFilter() {
+    const filter = getCSRUrlParam('filter');
+    return filter && Object.prototype.hasOwnProperty.call(CSR_LIST_FILTERS, filter) ? filter : null;
+}
+
+function setCSRListFilter(filter) {
+    csrListFilter = filter;
+    $('#csrListFilterLabel').text(filter ? CSR_LIST_FILTERS[filter] : '');
+    $('#csrListFilterBar').toggleClass('d-none', !filter);
+}
+
+// Removes ?tab and ?filter from the address bar (no page reload), so a refresh shows the normal list
+function clearCSRUrlParams() {
+    try {
+        window.history.replaceState(null, '', window.location.pathname);
+    } catch (e) {
+        // Old browser: the parameters stay in the address bar, the list is still unfiltered
+    }
+}
     
 $(document).ready(function () {
     // --------------------------------------
@@ -46,7 +90,8 @@ $(document).ready(function () {
     const $table = $('#tblCSR');                                    //table for csr_document
     const $modal = $('#modalCSR');                                  //modal for csr_document
     const $addButtonCSR = $('#btnShowAddCSR');                      //button for adding csr_document
-    setActiveCSRTab(getSavedCSRTab());                              //before the table's first request
+    setActiveCSRTab(getInitialCSRTab());                            //before the table's first request
+    setCSRListFilter(getInitialCSRListFilter());                    //dashboard card link, if any
     const dtCSR = initCSRTable($table);
     const $exportReportButton = $('#btnShowExportReportModal');
 
@@ -68,15 +113,29 @@ $(document).ready(function () {
         }
     });
 
-    // Apply Select2 to all select elements inside any modal dynamically
+    // Apply Select2 to all select elements inside any modal dynamically (once per select; Select2 follows later option changes)
     $('.modal').on('shown.bs.modal', function () {
-        $(this).find('.select2bs5').each(function() {
+        $(this).find('.select2bs5:not(.select2-hidden-accessible)').each(function() {
             $(this).select2({
                 theme: 'bootstrap-5',
                 width: '100%',
                 dropdownParent: $(this).closest('.modal') // Ensures correct parent modal
             });
         });
+    });
+
+    $('#sectionHead').select2({
+        theme: 'bootstrap-5',   // keep whatever options it already has
+        width: '100%',
+        dropdownParent: $('#sectionHead').closest('form')
+    });
+
+    // Business Process: several values allowed (saved as "TS,CN")
+    $('#businessProcess').select2({
+        theme: 'bootstrap-5',
+        width: '100%',
+        closeOnSelect: false,
+        dropdownParent: $('#businessProcess').closest('form')
     });
 
     // --------------------------------------
@@ -140,85 +199,43 @@ function resetCSR(formSelector, formPart2Selector) {
     $form[0].reset();
     setFormDisabled($form, false);
     toggleElements($form, '#btnSubmitCSRPart1', true);   // un-hide + enable
-    $form.find('#txtCSRId').val('');                      // reset() doesn't clear hidden inputs
+    $form.find('#txtCSRId, #txtCSRLoadedStatus').val(''); // reset() doesn't clear hidden inputs
+    cancelCSRDocumentNoList($form.find('#documentNo'));   // a late list reply for the previous CSR must not fill it
     $form.find('#documentNo').html('<option value="" disabled selected> Select Document No. </option>');
     $form.find('#selectRecipients').empty();
+    resetCSRBusinessProcesses($form.find('#businessProcess'));
  
     ['pdf', 'excel'].forEach((key) => resetReuploadUI($form, key, { required: true }));
-    resetAttachmentDiv($form, 'pdfAttachmentDiv',   'CSR MANUAL (PDF)');
-    resetAttachmentDiv($form, 'excelAttachmentDiv', 'CSR MATRIX (EXCEL)');
+    // Same labels as the server's validation messages (CsrDocumentController LABEL_* constants)
+    resetAttachmentDiv($form, 'pdfAttachmentDiv',   'CSR Manual - DCC (PDF)');
+    resetAttachmentDiv($form, 'excelAttachmentDiv', 'CSR Matrix - DCC (Excel)');
  
     /* Part 2 */
     $formPart2[0].reset();
     setFormDisabled($formPart2, false);
     toggleElements($formPart2, '#btnSubmitCSRPart2', true);
-    $formPart2.find('#txtCSRIdReviewStaff, #txtCSREvidenceIdReviewStaff').val('');
-    $formPart2.find('#sectionHead').empty();
+    $formPart2.find('#txtCSRIdReviewStaff, #txtCSREvidenceIdReviewStaff, #txtCSRLoadedStatusReviewStaff').val('');
+    cancelCSRSectionHeads($formPart2.find('.selectSectionHead'));   // a late reply for the previous CSR must not fill it
+    $formPart2.find('.selectSectionHead').empty().trigger('change');
  
     ['reviewPdf', 'reviewExcel', 'reviewImage'].forEach((key) => resetReuploadUI($formPart2, key));
-    resetAttachmentDiv($formPart2, 'reviewPdfAttachmentDiv',   'Review Training Records (PDF)');
-    resetAttachmentDiv($formPart2, 'reviewExcelAttachmentDiv', 'Review Training Records (EXCEL)');
+    // Required on Save Review (a new upload or the file already saved; the server checks)
+    const requiredMark = ' <span class="text-danger" title="Required">*</span>';
+    resetAttachmentDiv($formPart2, 'reviewPdfAttachmentDiv',   'Training Records - Review (PDF)' + requiredMark);
+    resetAttachmentDiv($formPart2, 'reviewExcelAttachmentDiv', 'CSR Matrix - Review (Excel)' + requiredMark);
     resetAttachmentDiv($formPart2, 'reviewImageAttachmentDiv', 'REVIEW IMAGE/s');
+
+    /* Disapproval notice */
+    $('#csrDisapprovalNotice').addClass('d-none').removeClass('alert-danger alert-warning').empty();
+
+    /* Cards and approval buttons: back to the default, so nothing from the previously opened CSR stays */
+    setCSRPartUI(3, true);
+    setCSRPartUI(4, true);
+    toggleElements($('#modalCSR'), ['#btnApproved', '#btnDisapproved'], false, { syncDisabled: false });
+
+    /* Approvers */
+    renderCSRApprovers([]);
 }
-
-// function resetCSR(formSelector, formPart2Selector) {
-//     const $formSelector = $(formSelector);
-//     const $formPart2Selector = $(formPart2Selector);
-
-//     $formSelector[0].reset();
-//     // $formSelector.find('input[type="hidden"]').val('');
-
-//     $formSelector.find('#btnSubmitCSRPart1').prop('disabled', false);
-//     $formSelector.find('#btnSubmitCSRPart1').prop('hidden', false);
-//     $formSelector.find('input, textarea, select').prop('disabled', false);
-
-//     // Show Reupload Div & Exisiting PDF Filename
-//     $formSelector.find("#btnReuploadPdfTriggerDiv").addClass('d-none');
-//     $formSelector.find("#btnReuploadPdfTrigger").addClass('d-none');
-//     $formSelector.find("#btnReuploadPdfTriggerLabel").addClass('d-none');
-//     $formSelector.find("#pdfAttachmentFileName").addClass('d-none');
-
-//     // Hide PDF Upload Attachment section, remove required attribute
-//     $formSelector.find("#pdfAttachment").removeClass('d-none');
-//     $formSelector.find("#pdfAttachment").prop('required', true);
-
-//     // Show Reupload Div & Exisiting EXCEL Filename
-//     $formSelector.find("#btnReuploadExcelTriggerDiv").addClass('d-none');
-//     $formSelector.find("#btnReuploadExcelTrigger").addClass('d-none');
-//     $formSelector.find("#btnReuploadExcelTriggerLabel").addClass('d-none');
-//     $formSelector.find("#excelAttachmentFileName").addClass('d-none');
-
-//     // Hide EXCEL Upload Attachment section, remove required attribute
-//     $formSelector.find("#excelAttachment").removeClass('d-none');
-//     $formSelector.find("#excelAttachment").prop('required', true);
-
-//     // // hide image preview
-//     // $('#previewImage').hide();
-
-//     // // clear error fields
-//     // $('.text-danger').text('');
-
-//     $formSelector.find('#pdfAttachmentDiv').empty();
-//     $formSelector.find('#excelAttachmentDiv').empty();
-
-//     $formSelector.find('#pdfAttachmentDiv').append('<label for="pdfAttachmentDiv" class="form-control-label">CSR MANUAL (PDF)</label>&nbsp;');
-//     $formSelector.find('#excelAttachmentDiv').append('<label for="excelAttachmentDiv" class="form-control-label">CSR MATRIX (EXCEL)</label>&nbsp;');
-
-//     $formPart2Selector[0].reset();
-//     // $formPart2Selector.find('input[type="hidden"]').val('');
-
-//     $formSelector.find('#btnSubmitCSRPart2').prop('disabled', false);
-//     $formSelector.find('#btnSubmitCSRPart2').prop('hidden', false);
-//     $formSelector.find('input, textarea, select').prop('disabled', false);
-
-//     $formPart2Selector.find('#reviewPdfAttachmentDiv').empty();
-//     $formPart2Selector.find('#reviewExcelAttachmentDiv').empty();
-//     $formPart2Selector.find('#reviewImageAttachmentDiv').empty();
-
-//     $formPart2Selector.find('#reviewPdfAttachmentDiv').append('<label for="reviewPdfAttachmentDiv" class="form-control-label">REVIEW PDF</label>&nbsp;');
-//     $formPart2Selector.find('#reviewExcelAttachmentDiv').append('<label for="reviewExcelAttachmentDiv" class="form-control-label">REVIEW EXCEL</label>&nbsp;');
-//     $formPart2Selector.find('#reviewImageAttachmentDiv').append('<label for="reviewImageAttachmentDiv" class="form-control-label">REVIEW IMAGE/s</label>&nbsp;');
-// }
 
 /**
  * Initialize DataTable
@@ -231,6 +248,7 @@ function initCSRTable($table, url = 'view_csr_document') {
             url: url,
             data: function (d) {
                 d.tab = getActiveCSRTab();
+                d.filter = csrListFilter || '';
             }
         },
         fixedHeader: true,
@@ -240,7 +258,8 @@ function initCSRTable($table, url = 'view_csr_document') {
             { data: 'control_no' },
             { data: 'document_no', defaultContent: 'N/A' },
             { data: 'customer_info.customer_name' },
-            { data: 'business_process' },
+            // Comma-separated copy of the CSR's business processes; searched as plain text, shown as one badge per value
+            { data: 'business_process', render: renderCSRBusinessProcesses },
             { data: 'date_applied_label' },
             { data: 'revision_no' },
             { data: 'change_description' },
@@ -261,6 +280,20 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
 
         setActiveCSRTab(tab);
         saveCSRTab(tab);
+
+        // A dashboard filter belongs to the Pending tab: switching tabs drops it
+        if (csrListFilter) {
+            setCSRListFilter(null);
+            clearCSRUrlParams();
+        }
+
+        dtCSR.ajax.reload();
+    });
+
+    // Clear the dashboard filter: back to the plain tab, page 1
+    $('#btnClearCSRListFilter').on('click', function () {
+        setCSRListFilter(null);
+        clearCSRUrlParams();
         dtCSR.ajax.reload();
     });
 
@@ -274,9 +307,11 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
     });
 
     $addButtonCSR.on('click', function () {
+        csrFetchSeq++;                 // a late reply for a previously opened CSR must not fill the Add form
+        $modal.removeData('csrId');    // no CSR open: refreshCSRAfterAction leaves this modal alone
         resetCSR($form, $formPart2);
         getCustomerName($('.selectCustomer'));
-        getCSRDocumentNoList($form.find('#documentNo'));
+        getCSRDocumentNoList($form.find('.selectDocumentNo'));
         getCSREmailRecipients($form.find('#selectRecipients'));
 
         setFormDisabled($form, false);
@@ -303,17 +338,10 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
         saveCSR($formPart2, $modal, dtCSR);
     });
 
-    // Edit button
-    $table.on('click', '.btnEdit', function () {
+    // Edit / View buttons: what is editable (and the Approve/Disapprove buttons) comes from the server's permissions
+    $table.on('click', '.btnEdit, .btnView', function () {
         const id = $(this).data('id');
-        fetchCSRById(id, $modal, $form, $formPart2,'edit');
-    });
-
-    // View button
-    $table.on('click', '.btnView', function () {
-        const id = $(this).data('id');
-        const approval = $(this).data('approval');
-        fetchCSRById(id, $modal, $form, $formPart2, 'view', approval);
+        fetchCSRById(id, $modal, $form, $formPart2);
     });
 
     // Final Submit button
@@ -331,6 +359,14 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
         let updateStatusTo = 4; //for approval
         confirmAction('Are you sure you want to submit this?', function () {
             updateCSRStatus(id, dtCSR, updateStatusTo);
+        });
+    });
+
+    // Resubmit for Approval button (status 5 -> 4, replaces the old 5 -> 2): new round, goes to the review's selected Section Head
+    $table.on('click', '.btnResubmitApproval', function () {
+        const id = $(this).data('id');
+        confirmAction('Resubmit this CSR for approval? It goes to the Section Head selected in the review.', function () {
+            updateCSRStatus(id, dtCSR, 4);
         });
     });
 
@@ -352,25 +388,19 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
         });
     });
 
-    // Approve button
+    // Approve button (current step: Section Head or QAS Head; the server decides which and who may act)
     $modal.find('#btnApproved').click( function () {
-        console.log('approve button clicked');
-        const id = $form.find('#txtCSRId').val();
-        let updateStatusTo = 6; //approved
-        // let forApproval = true;
-        confirmAction('Approve CSR Document?', function () {
-            updateCSRStatus(id, dtCSR, updateStatusTo, $modal);
+        const id = $modal.data('csrId');
+        promptCSRApproval('approve', function (remarks) {
+            actCSRApproval(id, 'approve', remarks, dtCSR);
         });
     });
 
-    // Disapprove button
+    // Disapprove button (remarks required)
     $modal.find('#btnDisapproved').click( function () {
-        console.log('disapprove button clicked');
-        const id = $form.find('#txtCSRId').val();
-        let updateStatusTo = 5; //disapproved
-
-        confirmAction('Disapprove CSR Document?', function () {
-            updateCSRStatus(id, dtCSR, updateStatusTo, $modal);
+        const id = $modal.data('csrId');
+        promptCSRApproval('disapprove', function (remarks) {
+            actCSRApproval(id, 'disapprove', remarks, dtCSR);
         });
 
         // Swal.fire({
@@ -791,9 +821,8 @@ function getPic(cboElement, picId = null, $mode = null){
  * Save (add/update) csr_document data
  */
 function saveCSR($form, $modal, dtCSR) {
-       let formData = new FormData($form[0]);
-    // let form = $form[0];
-    // let formData = new FormData(form);
+    let formData = new FormData($form[0]);
+    const csrId = $form.find('[name="csr_document_id"]').val();
 
     $.ajax({
         url: 'add_csr_document',
@@ -808,17 +837,29 @@ function saveCSR($form, $modal, dtCSR) {
         },
         success: function (response) {
             if (response.result === 1) {
-                dtCSR.draw(false);
                 $modal.modal('hide');
                 $form[0].reset();
                 showSuccess('Successfully saved!');
+                refreshCSRAfterAction(csrId, dtCSR);
             } else if (response.error) {
                 showValidationErrors(response.error);   // e.g. duplicate Document No. + Rev No.
             }
         },
         error: function (xhr) {
             console.error('Save failed:', xhr.responseText);
-            showError('Failed to save data.');
+            const json = xhr.responseJSON ?? {};
+
+            // 422 e.g. the Section Head is not in this CSR's business process group, or the part is locked at this status
+            if (json.error) {
+                showValidationErrors(json.error);
+            } else {
+                showError(json.message || 'Failed to save data.');
+            }
+
+            // Status changed, part locked, not allowed, or CSR gone: show the current state (field errors keep the typed values)
+            if ([403, 404, 409].includes(xhr.status) || (xhr.status === 422 && json.error?.status)) {
+                refreshCSRAfterAction(csrId, dtCSR);
+            }
         },
         complete: function() {
             $('#btnSubmitCSRPart1, #btnSubmitCSRPart2').prop('disabled', false);
@@ -926,44 +967,42 @@ function fillFields($scope, map) {
  
 /* ---------- Status-based UI ---------- */
  
-function applyStatusUI(response, approval, { $modal, $form, $formPart2 }) {
-    const { status } = response;
- 
-    if (status == 4 && approval) { // For approval
-        toggleElements($form,      ['#modalCSRPart1Footer', '#btnSubmitCSRPart1'], false);
-        toggleElements($formPart2, ['#modalCSRPart2Footer', '#btnSubmitCSRPart2'], false);
-        toggleElements($modal,     ['#btnApproved', '#btnDisapproved'], true, { syncDisabled: false });
-        $('#disapproveRemarks').prop('disabled', false);
- 
-    } else if (status == 2) { // For Review
-        setFormDisabled($form, true);
-        setFormDisabled($formPart2, false);
- 
-        setCSRPartUI(1, false);
-        setCSRPartUI(2, true);
-        setCSRPartUI(3, true);
-        setCSRPartUI(4, true);
-        setCollapseManually('#collapsePart2', true);
- 
-    } else if (status == 1 || status == 5) { // Pending, Disapproved
-        setFormDisabled($form, false);
-        setFormDisabled($formPart2, true);
- 
-        setCSRPartUI(2, true);
-        setCSRPartUI(4, false);
-        setCollapseManually('#collapsePart2', false);
- 
-    } else { // Everything else: read-only
-        setFormDisabled($form, true);
-        setFormDisabled($formPart2, true);
+/**
+ * Sets EVERY part of the modal from the server's permissions (getCsrDocumentById), so nothing from the
+ * previously opened CSR stays (that is what left Approve/Disapprove visible after a disapproval).
+ *   edit_dcc     - QAS DCC part editable (status 1 only)
+ *   edit_review  - Review Staff part editable (status 2, and 5 after a disapproval)
+ *   act_approval - Approve/Disapprove buttons (status 4, current step's approver)
+ * The server checks the same rules again on save. Runs after populatePart1/2.
+ */
+function applyCSRModalState(response, { $modal, $form, $formPart2 }) {
+    const permissions = response.permissions ?? {};
+    const canEditDcc = !!permissions.edit_dcc;
+    const canEditReview = !!permissions.edit_review;
+    const showReview = canEditReview || !!response.review_info;
 
-        setCSRPartUI(1, false);
-        setCSRPartUI(2, false);
-        setCSRPartUI(3, true);
-        setCSRPartUI(4, true);
+    setCSRPartEditable($form, 1, canEditDcc);
+    setCSRPartEditable($formPart2, 2, canEditReview);
 
-        toggleElements($modal, ['#btnApproved', '#btnDisapproved'], false, { syncDisabled: false });
+    setCSRPartUI(3, true);
+    setCSRPartUI(4, showReview);
+    setCollapseManually('#collapsePart2', showReview && !canEditDcc);
+
+    toggleElements($modal, ['#btnApproved', '#btnDisapproved'], !!permissions.act_approval, { syncDisabled: false });
+}
+
+// Editable: inputs enabled + Save shown. Read-only: inputs disabled, Save and the re-upload checkboxes hidden.
+// A read-only form is never submitted, so its disabled inputs never change what is saved.
+function setCSRPartEditable($scope, part, editable) {
+    setFormDisabled($scope, !editable);
+    setCSRPartUI(part, editable);
+
+    if (!editable) {
+        $scope.find('[id^="btnReupload"][id$="TriggerDiv"]').addClass('d-none');
     }
+
+    // Select2 keeps showing the selected value; this only refreshes its enabled/disabled look
+    $scope.find('select.select2-hidden-accessible').trigger('change.select2');
 }
  
 /* ---------- Part renderers ---------- */
@@ -977,15 +1016,26 @@ function populatePart1(response, $form) {
         });
     });
  
-    getCustomerName($('.selectCustomer'), response.customer_info.id);
+    // Saved customer stays listed even if it is no longer in the dropdown list
+    getCustomerName($('.selectCustomer'), response.customer_info?.id ?? null, response.customer_info?.customer_name ?? null);
     getCSREmailRecipients($form.find('#selectRecipients'), response.email_recipients_info ?? []);
+    setCSRBusinessProcesses($form.find('#businessProcess'), response.business_process_list ?? [], {
+        keepSaved: !response.permissions?.edit_dcc,
+    });
 
-    // Document No. / Title / Rev No. are fixed after ADD: show the saved value only, never editable
-    $form.find('#documentNo')
-        .empty()
-        .append($('<option>', { value: response.document_no ?? '', text: response.document_no ?? 'N/A', selected: true })
-            .data({ title: response.document_title, rev: response.revision_no }))
-        .prop('disabled', true);
+    const savedDocument = { document_no: response.document_no, document_title: response.document_title, revision_no: response.revision_no };
+
+    if (response.permissions?.edit_dcc) {
+        // Pending: Document No. can be changed; picking another one refills Title and Rev No. (the server re-fetches both)
+        getCSRDocumentNoList($form.find('#documentNo'), savedDocument);
+    } else {
+        // Read-only: show the saved value only
+        $form.find('#documentNo')
+            .empty()
+            .append($('<option>', { value: response.document_no ?? '', text: response.document_no ?? 'N/A', selected: true })
+                .data({ title: response.document_title, rev: response.revision_no }))
+            .trigger('change.select2');
+    }
  
     fillFields($form, {
         '#txtCSRId':           response.id,
@@ -993,12 +1043,11 @@ function populatePart1(response, $form) {
         '#documentTitle':      response.document_title,
         '#dateApplied':        response.date_applied,
         '#revNo':              response.revision_no,
-        '#businessProcess':    response.business_process,
         '#changeDescription':  response.change_description,
         '#reviewDueDate':      response.review_due_date,
         '#pdfAttachmentFileName':   response.pdf_attachment_info?.original_name,
         '#excelAttachmentFileName': response.excel_attachment_info?.original_name,
-        '#preparedByName':     response.prepared_by_info.name,
+        '#preparedByName':     response.prepared_by_info?.name,
         '#remarks':            response.remarks,
     });
 }
@@ -1007,8 +1056,11 @@ function populatePart2(response, $formPart2) {
     $formPart2.find('#txtCSRIdReviewStaff').val(response.id);
  
     const review = response.review_info;
-    getCSRSectionHeads($formPart2.find('#sectionHead'), review?.section_head_info ?? null);
-    if (response.status >= 2 && review){   
+    // Read-only: the saved Section Head is shown even if no longer eligible. Editable: an ineligible one must be picked again.
+    getCSRSectionHeads($formPart2.find('.selectSectionHead'), response.id, review?.section_head ?? null, {
+        keepSaved: response.permissions?.edit_review ? null : (review?.section_head_info ?? null),
+    });
+    if (review){   
         ['reviewPdf', 'reviewExcel', 'reviewImage'].forEach((key) => setupReuploadUI($formPart2, key));
     
         [
@@ -1030,22 +1082,26 @@ function populatePart2(response, $formPart2) {
         fillFields($formPart2, {
             '#txtCSREvidenceIdReviewStaff':  review.id,
             '#reviewDate':                   review.date_reviewed,
-            '#reviewedByName':               review.reviewed_by_info.name,
+            '#reviewedByName':               review.reviewed_by_info?.name,
             '#reviewRemarks':                review.remarks,
             '#reviewPdfAttachmentFileName':  review.review_pdf_info?.original_name,
             '#reviewExcelAttachmentFileName': review.review_excel_info?.original_name,
             '#reviewImageAttachmentFileName': images ? `${images.length} image(s) uploaded` : '',
         });
-    }else{
-        // Handle the case when response.status >= 2 and review not exists
-        console.warn('Review information is missing despite status being >= 2.');
-
     }
 }
 
 /* ---------- Main ---------- */
- 
-function fetchCSRById(id, $modal, $form, $formPart2, $mode, approval = false) {
+
+let csrFetchSeq = 0; // only the latest fetchCSRById reply may fill the modal
+
+/**
+ * Opens the modal for a CSR, or rebuilds it in place when it is already open (refreshCSRAfterAction).
+ * Editable parts and the Approve/Disapprove buttons come from response.permissions.
+ */
+function fetchCSRById(id, $modal, $form, $formPart2) {
+    const fetchSeq = ++csrFetchSeq;
+
     $.ajax({
         type: 'GET',
         url: 'get_csr_document_by_id',
@@ -1053,274 +1109,50 @@ function fetchCSRById(id, $modal, $form, $formPart2, $mode, approval = false) {
         dataType: 'json',
         beforeSend: () => resetCSR($form, $formPart2),
         success: (response) => {
-            applyStatusUI(response, approval, { $modal, $form, $formPart2 });
+            if (fetchSeq !== csrFetchSeq) return; // another CSR was opened since
+
+            $modal.data('csrId', response.id);
             populatePart1(response, $form);
             populatePart2(response, $formPart2);
-            $modal.modal('show');
+            renderCSRApprovers(response.approvals_info ?? []);
+            renderCSRDisapprovalNotice(response);
+            applyCSRModalState(response, { $modal, $form, $formPart2 });
+
+            // Saves send the status this modal was opened with; the server answers 409 if it changed since
+            $form.find('#txtCSRLoadedStatus').val(response.status);
+            $formPart2.find('#txtCSRLoadedStatusReviewStaff').val(response.status);
+
+            if (!$modal.hasClass('show')) {
+                $modal.modal('show');
+            }
         },
         error: (xhr) => {
+            if (fetchSeq !== csrFetchSeq) return;
+
             console.error('Fetch failed:', xhr.responseText);
-            showError('Failed to fetch data.');
+            showError(xhr.responseJSON?.message || 'Failed to fetch data.');
+
+            // e.g. the CSR was deleted while its modal was open
+            if (xhr.status === 404) {
+                $modal.removeData('csrId').modal('hide');
+            }
         },
     });
 }
 
-
 /**
- * Fetch csr_document data by ID
+ * After ANY action (save, submit, resubmit, final submit review, cancel, enable, approve, disapprove), also on errors:
+ * reloads the list in place (current page, search, sort and tab kept) and, when the modal is open on
+ * this CSR, rebuilds it from the server (editable parts, Approvers table, Approve/Disapprove buttons).
  */
-// function fetchCSRById(id, $modal, $form, $formPart2, $mode, approval = false) {
-//     $.ajax({
-//         type: 'GET',
-//         url: 'get_csr_document_by_id',
-//         data: { id },
-//         dataType: 'json',
-//         beforeSend: function() {
-//             console.log("Fetching CSR Document...");
-//             resetCSR($form, $formPart2);
-//         },
-//         success: function (response){
-//             // if($mode == 'view'){
-//             //     disableForm($form, $formPart2);
-//             // }
+function refreshCSRAfterAction(id, dtCSR) {
+    dtCSR.ajax.reload(null, false);
 
-//             if (response.status == 4 && approval == true){ //For approval
-//                 console.log('hide save, show approval');
-
-//                 $form.find('#modalCSRPart1Footer').addClass('d-none');
-//                 $form.find('#btnSubmitCSRPart1').addClass('d-none');
-//                 $form.find('#btnSubmitCSRPart1').prop('disabled', true);
-
-//                 $formPart2.find('#modalCSRPart2Footer').addClass('d-none');
-//                 $formPart2.find('#btnSubmitCSRPart2').addClass('d-none');
-//                 $formPart2.find('#btnSubmitCSRPart2').prop('disabled', true);
-                
-//                 $modal.find('#btnApproved').removeClass('d-none');
-//                 $modal.find('#btnDisapproved').removeClass('d-none');
-//                 $('#disapproveRemarks').prop('disabled', false);
-//             }else if(response.status == 2){ //For Review
-//                 console.log('show save for review only, hide ALL approval');
-
-//                 setFormDisabled($form, true);
-//                 setFormDisabled($formPart2, false);
-
-//                 // Usage
-//                 setCSRPartUI(1, false); // Hide Part 1 footer + button
-//                 setCSRPartUI(2, true);  // Show Part 2 footer + button
-//                 setCSRPartUI(3, true);  // Show Part 1 Div
-//                 setCSRPartUI(4, true);  // Show Part 2 Div
-
-//                 setCollapseManually('#collapsePart2', true);
-//             }else if(response.status == 1 || response.status == 5){ //Pending, Disapproved
-//                 console.log('show save for qas dcc only, hide ALL approval');
-
-//                 setFormDisabled($form, false);
-//                 setFormDisabled($formPart2, true);
-
-//                 setCSRPartUI(2, true);  // Show Part 2 footer + button
-//                 setCSRPartUI(4, false); // Hide Part 2 Div
-//                 setCollapseManually('#collapsePart2', false);
-//             }else{
-//                 console.log('hide all');
-
-//                 setFormDisabled($form, true);
-//                 setFormDisabled($formPart2, true);
-
-//                 $form.find('#btnApproved').addClass('d-none');
-//                 $form.find('#btnDisapproved').addClass('d-none');
-//             }
-
-//             // Show Reupload Div & Exisiting PDF Filename
-//             $form.find("#btnReuploadPdfTriggerDiv").removeClass('d-none');
-//             $form.find("#btnReuploadPdfTrigger").removeClass('d-none');
-//             $form.find("#btnReuploadPdfTrigger").prop('checked', false);
-//             $form.find("#btnReuploadPdfTriggerLabel").removeClass('d-none');
-//             $form.find("#pdfAttachmentFileName").removeClass('d-none');
-
-//             // Hide PDF Upload Attachment section, remove required attribute
-//             $form.find("#pdfAttachment").addClass('d-none');
-//             $form.find("#pdfAttachment").removeAttr('required');
-
-//             // Show Reupload Div & Exisiting EXCEL Filename
-//             $form.find("#btnReuploadExcelTriggerDiv").removeClass('d-none');
-//             $form.find("#btnReuploadExcelTrigger").removeClass('d-none');
-//             $form.find("#btnReuploadExcelTrigger").prop('checked', false);
-//             $form.find("#btnReuploadExcelTriggerLabel").removeClass('d-none');
-//             $form.find("#excelAttachmentFileName").removeClass('d-none');
-
-//             // Hide EXCEL Upload Attachment section, remove required attribute
-//             $form.find("#excelAttachment").addClass('d-none');
-//             $form.find("#excelAttachment").removeAttr('required');
-
-//             // Usage
-//             renderDownloadLink($form.find('#pdfAttachmentDiv'),   { id: response.id, type: 'pdf',   buttonId: 'downloadPdfFile' });
-//             renderDownloadLink($form.find('#excelAttachmentDiv'), { id: response.id, type: 'excel', buttonId: 'downloadExcelFile' });
-
-//             // // let download_file_pdf   = '<label for="pdfAttachmentDiv" class="form-control-label">CSR MANUAL (PDF)</label>&nbsp';
-//             // let download_file_pdf   = '<a href="download_file/'+response.id+'/pdf" target="_blank">';
-//             //     download_file_pdf   +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadPdfFile">';
-//             // // let download_file_excel = '<label for="excelAttachmentDiv" class="form-control-label">CSR MATRIX (EXCEL)</label>&nbsp';
-//             // let download_file_excel = '<a href="download_file/'+response.id+'/excel" target="_blank">';
-//             //     download_file_excel +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadExcelFile">';
-//             // let download_file       =        '<i class="fa-solid fa-file-arrow-down"></i>';
-//             //     download_file       +=          '&nbsp;';
-//             //     download_file       +=          'See Attachment';
-//             //     download_file       +=   '</button>';
-//             //     download_file       +='</a>';
-
-//             // download_file_pdf = download_file_pdf + download_file;
-//             // download_file_excel = download_file_excel + download_file;
-
-//             // $form.find('#pdfAttachmentDiv').append(download_file_pdf);
-//             // $form.find('#excelAttachmentDiv').append(download_file_excel);
-
-//             // Show Download Button
-//             $form.find("#downloadPdfFile").removeClass('d-none');
-//             $form.find("#downloadExcelFile").removeClass('d-none');
-
-//             // Populate modal fields (adjust names per csr_document)
-//             getCustomerName($('.selectCustomer'), response.customer_info.id);
-//             $form.find('#txtCSRId').val(response.id);
-//             $form.find('#controlNo').val(response.control_no);
-//             $form.find('#dateApplied').val(response.date_applied);
-//             $form.find('#revNo').val(response.revision_no);
-//             $form.find('#businessProcess').val(response.business_process);
-//             $form.find('#changeDescription').val(response.change_description);
-//             // $form.find('#pdfAttachmentFileName').val(response.pdf_attachment_info.original_name);
-//             // $form.find('#excelAttachmentFileName').val(response.excel_attachment_info.original_name);
-
-//             if (response.pdf_attachment_info && response.pdf_attachment_info.original_name) {
-//                 $form.find('#pdfAttachmentFileName').val(response.pdf_attachment_info.original_name);
-//             } else {
-//                 $form.find('#pdfAttachmentFileName').val('');
-//             }
-
-//             if (response.excel_attachment_info && response.excel_attachment_info.original_name) {
-//                 $form.find('#excelAttachmentFileName').val(response.excel_attachment_info.original_name);
-//             } else {
-//                 $form.find('#excelAttachmentFileName').val('');
-//             }
-
-//             $form.find('#preparedByName').val(response.prepared_by_info.name);
-//             $form.find('#remarks').val(response.remarks);
-
-//             //Part 2
-//             $formPart2.find('#txtCSRIdReviewStaff').val(response.id);
-//             if(response.status >= 2  && response.review_info){
-
-//                 // Show Reupload Div & Exisiting PDF Filename
-//                 $formPart2.find("#btnReuploadReviewPdfTriggerDiv").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewPdfTrigger").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewPdfTrigger").prop('checked', false);
-//                 $formPart2.find("#btnReuploadReviewPdfTriggerLabel").removeClass('d-none');
-//                 $formPart2.find("#reviewPdfAttachmentFileName").removeClass('d-none');
-
-//                 // Hide PDF Upload Attachment section, remove required attribute
-//                 $formPart2.find("#reviewPdfAttachment").addClass('d-none');
-//                 $formPart2.find("#reviewPdfAttachment").removeAttr('required');
-
-//                 // Show Reupload Div & Exisiting EXCEL Filename
-//                 $formPart2.find("#btnReuploadReviewExcelTriggerDiv").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewExcelTrigger").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewExcelTrigger").prop('checked', false);
-//                 $formPart2.find("#btnReuploadReviewExcelTriggerLabel").removeClass('d-none');
-//                 $formPart2.find("#reviewExcelAttachmentFileName").removeClass('d-none');
-
-//                 // Hide EXCEL Upload Attachment section, remove required attribute
-//                 $formPart2.find("#reviewExcelAttachment").addClass('d-none');
-//                 $formPart2.find("#reviewExcelAttachment").removeAttr('required');
-
-//                 // Show Reupload Div & Exisiting IMAGES
-//                 $formPart2.find("#btnReuploadReviewImageTriggerDiv").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewImageTrigger").removeClass('d-none');
-//                 $formPart2.find("#btnReuploadReviewImageTrigger").prop('checked', false);
-//                 $formPart2.find("#btnReuploadReviewImageTriggerLabel").removeClass('d-none');
-//                 $formPart2.find("#reviewImageAttachmentFileName").removeClass('d-none');
-
-//                 // Hide IMAGES Upload Attachment section, remove required attribute
-//                 $formPart2.find("#reviewImageAttachment").addClass('d-none');
-//                 $formPart2.find("#reviewImageAttachment").removeAttr('required');
-
-//                 // let download_file_review_pdf   = '<label for="reviewPdfAttachmentDiv" class="form-control-label">REVIEW CSR MANUAL (PDF)</label>&nbsp';
-//                 let download_file_review_pdf   = '<a href="download_evidence_file/'+response.id+'/pdf" target="_blank">';
-//                     download_file_review_pdf   +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadReviewPdfFile">';
-//                 // let download_file_review_excel = '<label for="reviewExcelAttachmentDiv" class="form-control-label">REVIEW CSR MATRIX (EXCEL)</label>&nbsp';
-//                 let download_file_review_excel = '<a href="download_evidence_file/'+response.id+'/excel" target="_blank">';
-//                     download_file_review_excel +=   '<button type="button" class="btn btn-primary btn-sm d-none" id="downloadReviewExcelFile">';
-//                 let download_file               =        '<i class="fa-solid fa-file-arrow-down"></i>';
-//                     download_file              +=          '&nbsp;';
-//                     download_file              +=          'See Attachment';
-//                     download_file              +=   '</button>';
-//                     download_file              += '</a>';
-
-//                 let review_image_count = response.review_info.review_image_info ? response.review_info.review_image_info.length : 0;
-//                 // let view_uploaded_images  = '<label for="reviewPdfAttachmentDiv" class="form-control-label">VIEW UPLOADED IMAGES</label>&nbsp';
-//                 let view_uploaded_images = '<button type="button" id="downloadReviewImageFile"';
-//                     view_uploaded_images +=        'class="btn btn-sm btn-primary d-none" data-bs-toggle="modal" data-bs-target="#reviewImagesModal" data-review-id="' + response.id + '">';
-//                     view_uploaded_images +=    '<i class="fa fa-images"></i> View Images (' + review_image_count + ')';
-//                     view_uploaded_images += '</button>';
-
-//                 download_file_review_pdf = download_file_review_pdf + download_file;
-//                 download_file_review_excel = download_file_review_excel + download_file;
-
-//                 $formPart2.find('#reviewPdfAttachmentDiv').append(download_file_review_pdf);
-//                 $formPart2.find('#reviewExcelAttachmentDiv').append(download_file_review_excel);
-//                 $formPart2.find('#reviewImageAttachmentDiv').append(view_uploaded_images);
-
-//                 // Show Download Button
-//                 $formPart2.find("#downloadReviewPdfFile").removeClass('d-none');
-//                 $formPart2.find("#downloadReviewExcelFile").removeClass('d-none');
-//                 $formPart2.find("#downloadReviewImageFile").removeClass('d-none');
-
-//                 $formPart2.find('#txtCSREvidenceIdReviewStaff').val(response.review_info.id);
-//                 $formPart2.find('#reviewDate').val(response.review_info.date_reviewed);
-//                 $formPart2.find('#reviewedByName').val(response.review_info.reviewed_by_info.name);
-//                 $formPart2.find('#reviewRemarks').val(response.review_info.remarks);
-
-//                 if (response.review_info.review_pdf_info && response.review_info.review_pdf_info.original_name) {
-//                     $formPart2.find('#reviewPdfAttachmentFileName').val(response.review_info.review_pdf_info.original_name);
-//                 } else {
-//                     $formPart2.find('#reviewPdfAttachmentFileName').val('');
-//                 }
-
-//                 if (response.review_info.review_excel_info && response.review_info.review_excel_info.original_name) {
-//                     $formPart2.find('#reviewExcelAttachmentFileName').val(response.review_info.review_excel_info.original_name);
-//                 } else {
-//                     $formPart2.find('#reviewExcelAttachmentFileName').val('');
-//                 }
-
-//                 if (response.review_info.review_image_info) {
-//                     $formPart2.find('#reviewImageAttachmentFileName').val(response.review_info.review_image_info.length + ' image(s) uploaded');
-//                 } else {
-//                     $formPart2.find('#reviewImageAttachmentFileName').val('');
-//                 }
-//             }
-
-//             $modal.modal('show');
-//         },
-//         error: function (xhr) {
-//             console.error('Fetch failed:', xhr.responseText);
-//             showError('Failed to fetch data.');
-//         }
-//     });
-// }
-
-// function renderDownloadLink($container, { id, type, buttonId, hidden = true }) {
-//   const $link = $('<a>', {
-//     href: `download_file/${id}/${type}`,
-//     target: '_blank',
-//     rel: 'noopener',
-//   }).append(
-//     $('<button>', {
-//       type: 'button',
-//       id: buttonId,
-//       class: `btn btn-primary btn-sm${hidden ? ' d-none' : ''}`,
-//       html: '<i class="fa-solid fa-file-arrow-down"></i>&nbsp;See Attachment',
-//     })
-//   );
-
-//   $container.append($link);
-// }
+    const $modal = $('#modalCSR');
+    if (id && $modal.hasClass('show') && String($modal.data('csrId')) === String(id)) {
+        fetchCSRById(id, $modal, $('#formCSR'), $('#formCSRReviewStaff'));
+    }
+}
 
 function setCollapseManually(collapseSelector, show) {
   const $collapse = $(collapseSelector);
@@ -1348,58 +1180,204 @@ function disableForm($form, $formPart2) {
     $formPart2.find('input, textarea, select').prop('disabled', true);
 }
 
-function disableForm($form, $formPart2) {
-    $form.find('#modalCSRPart1Footer').prop('hidden', true);
-    $form.find('#btnSubmitCSRPart1').prop('disabled', true);
-    $form.find('#btnSubmitCSRPart1').prop('hidden', true);
-    $form.find('input, textarea, select').prop('disabled', true);
-
-    $formPart2.find('#modalCSRPart2Footer').prop('hidden', true);
-    $formPart2.find('#btnSubmitCSRPart2').prop('disabled', true);
-    $formPart2.find('#btnSubmitCSRPart2').prop('hidden', true);
-    $formPart2.find('input, textarea, select').prop('disabled', true);
-}
-
 /**
  * Disable or update csr_document status
  */
-function updateCSRStatus(id, dtCSR, updateStatusTo = null, $modal = null) {
-    console.log('Updating CSR status for ID:', id, 'to new status:', dtCSR);
+function updateCSRStatus(id, dtCSR, updateToStatus = null) {
+    console.log('Updating CSR status for ID:', id, 'to new status:', updateToStatus);
     
     $.ajax({
         type: 'POST',
         url: 'update_csr_document_status',
         data: {
             id: id,
-            new_status: updateStatusTo,
+            new_status: updateToStatus,
         },
         dataType: 'json',
         success: function (response) {
             if(response.success == true) {
-                showSuccess('Status updated successfully.');
-
-                if($modal) {
-                    $modal.modal('hide');
-                }
-                
-                dtCSR.draw();
+                // The server sends the email itself, after the status change is saved
+                showCSRSavedResult('Status updated successfully.', response.email);
             }
+
+            refreshCSRAfterAction(id, dtCSR);
         },
         error: function (xhr) {
             console.error('Status update failed:', xhr.responseText);
             showError(xhr.responseJSON?.message || 'Failed to update status.');
+
+            // e.g. someone else already changed it (409): show the current buttons
+            refreshCSRAfterAction(id, dtCSR);
         }
     });
 }
 
-// confirmAction, showSuccess, showError, showValidationErrors: see Common.js
+/**
+ * Approve / disapprove the current approval step (act_csr_approval).
+ * The server checks who may act; a 409 means someone else acted first.
+ */
+function actCSRApproval(id, decision, remarks, dtCSR) {
+    $.ajax({
+        type: 'POST',
+        url: 'act_csr_approval',
+        data: {
+            id: id,
+            decision: decision,
+            remarks: remarks,
+        },
+        dataType: 'json',
+        success: function (response) {
+            if (response.success == true) {
+                showCSRSavedResult(response.message, response.email);
+            }
+
+            // The modal stays open and is rebuilt: new Approvers row, buttons gone, read-only state
+            refreshCSRAfterAction(id, dtCSR);
+        },
+        error: function (xhr) {
+            console.error('Approval failed:', xhr.responseText);
+            showError(xhr.responseJSON?.message || 'Failed to save the approval.');
+
+            // e.g. someone else acted first (409) or not allowed (403): show the current state
+            refreshCSRAfterAction(id, dtCSR);
+        }
+    });
+}
+
+/**
+ * Remarks prompt for Approve (optional) / Disapprove (required). Calls back with the remarks text.
+ */
+function promptCSRApproval(decision, callback) {
+    const isApprove = decision === 'approve';
+
+    Swal.fire({
+        // Inside the CSR modal: Bootstrap 5.0.2's modal focus trap pulls focus back from anything outside it,
+        // which made the remarks textarea impossible to type in when the popup was added to <body>
+        target: '#modalCSR',
+        title: isApprove ? 'Approve CSR Document?' : 'Disapprove CSR Document?',
+        input: 'textarea',
+        inputLabel: isApprove ? 'Remarks (optional)' : 'Remarks',
+        inputPlaceholder: isApprove ? 'Enter remarks...' : 'Enter reason for disapproval...',
+        inputAttributes: {
+            'aria-label': 'Enter remarks',
+            maxlength: 1000
+        },
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#3085d6',
+        cancelButtonColor: '#d33',
+        confirmButtonText: isApprove ? 'Approve' : 'Disapprove',
+        inputValidator: (value) => {
+            if (!isApprove && !value.trim()) {
+                return 'Remarks is required!';
+            }
+        }
+    }).then((result) => {
+        if (result.isConfirmed) callback(result.value.trim());
+    });
+}
+
+/**
+ * Success message after a status change / approval, or a warning when the change was saved but the email wasn't sent.
+ * email: null (event without email) or { status: sent|test|skipped|failed, message }
+ */
+function showCSRSavedResult(message, email) {
+    if (email && (email.status === 'failed' || email.status === 'skipped')) {
+        showWarning(email.message);
+    } else if (email && email.status === 'test') {
+        showSuccess(message + ' ' + email.message);
+    } else {
+        showSuccess(message);
+    }
+}
+
+/**
+ * Approvers table in the CSR modal (csr_approvals rows, oldest round first).
+ * "Approval Rev." = csr_approvals.round (approval attempt), not the document's Rev No.
+ * "Position" = position_label from the CsrApprovals model (the only label mapping).
+ */
+function renderCSRApprovers(approvals) {
+    const $body = $('#tblCSRApproversBody').empty();
+
+    if (!approvals || approvals.length === 0) {
+        $body.append('<tr><td colspan="6" class="text-center">No approval records</td></tr>');
+        return;
+    }
+
+    const decisions = {
+        '0': { text: 'Pending',     badge: 'bg-warning' },
+        '1': { text: 'Approved',    badge: 'bg-success' },
+        '2': { text: 'Disapproved', badge: 'bg-danger' },
+    };
+
+    approvals.forEach((approval) => {
+        const assigned = approval.assigned_user_info?.name;
+        const actedBy = approval.acted_by_info?.name;
+        let approver = actedBy || assigned || 'Any QAS Head';
+
+        // Admin acted instead of the assigned Section Head
+        if (actedBy && assigned && approval.acted_by != approval.assigned_user_id) {
+            approver = `${actedBy} (for ${assigned})`;
+        }
+
+        const decision = decisions[String(approval.status)] ?? { text: 'N/A', badge: 'bg-secondary' };
+
+        // .text() everywhere: names and remarks are user input
+        $('<tr>')
+            .append($('<td>').text(approval.round))
+            .append($('<td>').text(approval.position_label ?? 'N/A'))
+            .append($('<td>').text(approver))
+            .append($('<td>').append($('<span>', { class: `badge rounded-pill ${decision.badge}`, text: decision.text })))
+            .append($('<td>').text(approval.acted_at ?? ''))
+            .append($('<td>').css('white-space', 'pre-line').text(approval.remarks ?? ''))
+            .appendTo($body);
+    });
+}
+
+/**
+ * Notice at the top of the modal (response.latest_disapproval from getCsrDocumentById):
+ *   status 5 - disapproved, waiting for the Review Staff to update the review and resubmit
+ *   status 4 - resubmitted after a disapproval (shown only when a disapproval was recorded)
+ * Hidden at every other status (the Approvers table keeps the full history).
+ */
+function renderCSRDisapprovalNotice(response) {
+    const $notice = $('#csrDisapprovalNotice').addClass('d-none').removeClass('alert-danger alert-warning').empty();
+    const status = Number(response.status);
+    const disapproval = response.latest_disapproval;
+
+    if (status !== 5 && !(status === 4 && disapproval)) return;
+
+    const title = status === 5
+        ? 'Disapproved - waiting for the Review Staff to update the review and resubmit it for approval'
+        : 'Resubmitted for approval after a disapproval';
+
+    // .text() everywhere: names and remarks are user input
+    $('<strong>').text(title).appendTo($notice);
+
+    if (disapproval) {
+        $('<div>').text(`Disapproved by ${disapproval.by} (${disapproval.position}) on ${disapproval.acted_at}, Approval Rev. ${disapproval.round}`).appendTo($notice);
+        $('<div>').css('white-space', 'pre-line').text(`Remarks: ${disapproval.remarks || 'None'}`).appendTo($notice);
+    } else {
+        $('<div>').text('Who disapproved and the remarks were not recorded (disapproved before approver tracking).').appendTo($notice);
+    }
+
+    $notice.addClass(status === 5 ? 'alert-danger' : 'alert-warning').removeClass('d-none');
+}
+
+// confirmAction, showSuccess, showError, showWarning, showValidationErrors: see Common.js
 
 /* ---------- Dropdowns ---------- */
 
 /**
- * Document No. list for ADD. Each option carries its title/rev for the readonly fields.
+ * Document No. list for ADD and for EDIT while Pending. Each option carries its title/rev for the readonly fields.
+ * savedDocument (EDIT): { document_no, document_title, revision_no }. It is selected, shows the SAVED Title and
+ * Rev No. (the server keeps them when the Document No. is not changed), and stays listed even if no longer active.
+ * Only the latest request for this select may fill it.
  */
-function getCSRDocumentNoList($select) {
+function getCSRDocumentNoList($select, savedDocument = null) {
+    cancelCSRDocumentNoList($select);
+    const requestSeq = $select.data('documentNoSeq');
+
     $select.html('<option value="" disabled selected>--Loading--</option>');
 
     $.ajax({
@@ -1407,21 +1385,90 @@ function getCSRDocumentNoList($select) {
         url: 'get_csr_document_list',
         dataType: 'json',
         success: function (response) {
+            if ($select.data('documentNoSeq') !== requestSeq) return;
+
             $select.html('<option value="" disabled selected> Select Document No. </option>');
 
             response.forEach((doc) => {
-                $('<option>', { value: doc.document_no, text: `${doc.document_no} - ${doc.title}` })
-                    .data({ title: doc.title, rev: doc.rev_no })
+                $('<option>', { value: doc.doc_no, text: `${doc.doc_no}` })
+                    .data({ title: doc.doc_title, rev: doc.rev_no })
                     .appendTo($select);
             });
+
+            const savedNo = savedDocument?.document_no;
+            if (savedNo) {
+                let $saved = $select.find('option').filter(function () { return this.value === savedNo; }).first();
+
+                if (!$saved.length) {
+                    $saved = $('<option>', { value: savedNo, text: `${savedNo} - ${savedDocument.document_title ?? ''}` }).appendTo($select);
+                }
+
+                $saved.data({ title: savedDocument.document_title, rev: savedDocument.revision_no });
+                $select.val(savedNo);
+            }
 
             $select.trigger('change');
         },
         error: function (xhr) {
+            if ($select.data('documentNoSeq') !== requestSeq) return;
+
             $select.html('<option value="" disabled selected> -- Reload Again -- </option>');
             console.error('Document No. list failed:', xhr.responseText);
         }
     });
+}
+
+/**
+ * Makes any Document No. list request still running for this select ignore its reply.
+ */
+function cancelCSRDocumentNoList($select) {
+    $select.data('documentNoSeq', ($select.data('documentNoSeq') ?? 0) + 1);
+}
+
+/**
+ * Business Process multi-select (options are rendered by the Blade from config('csr.business_processes')).
+ * Selects the saved values that are in the list. Edit: a saved value no longer in the list is dropped,
+ * so the user must pick from the list (the server accepts listed values only).
+ * keepSaved (read-only modal): saved values not in the list are added as extra options, so old CSRs still show them.
+ */
+function setCSRBusinessProcesses($select, savedValues, { keepSaved = false } = {}) {
+    const values = (Array.isArray(savedValues) ? savedValues : [savedValues])
+        .map((value) => String(value ?? '').trim())
+        .filter(Boolean);
+
+    if (keepSaved) {
+        values.forEach((value) => {
+            const exists = $select.find('option').filter(function () { return this.value === value; }).length > 0;
+            if (!exists) {
+                $('<option>', { value, text: value, 'data-legacy': '1' }).appendTo($select);
+            }
+        });
+    }
+
+    $select.val(values.filter((value) => $select.find('option').filter(function () { return this.value === value; }).length > 0))
+        .trigger('change');
+}
+
+// Back to no selection, without the extra options a read-only CSR added
+function resetCSRBusinessProcesses($select) {
+    $select.find('option[data-legacy]').remove();
+    $select.val([]).trigger('change');
+}
+
+// DataTables render for the "Business Process" column: plain text for search/sort, badges for display
+function renderCSRBusinessProcesses(data, type) {
+    const text = data ?? '';
+    if (type !== 'display') return text;
+
+    const values = String(text).split(',').map((value) => value.trim()).filter(Boolean);
+    if (!values.length) return '<center>N/A</center>';
+
+    // .text(): values are stored data
+    const $wrap = $('<center>');
+    values.forEach((value) => {
+        $('<span>', { class: 'badge rounded-pill bg-secondary mr-1 mb-1', text: value }).appendTo($wrap);
+    });
+    return $wrap.prop('outerHTML');
 }
 
 /**
@@ -1452,33 +1499,75 @@ function getCSREmailRecipients($select, savedRecipients = []) {
 }
 
 /**
- * Active Section Heads (position 3). A saved Section Head stays listed and selected even if disabled since.
+ * Stops any Section Head list request still running for this select; its reply is then ignored.
  */
-function getCSRSectionHeads($select, savedSectionHead = null) {
-    $select.html('<option value="" disabled selected>--Loading--</option>');
+function cancelCSRSectionHeads($select) {
+    $select.data('sectionHeadSeq', ($select.data('sectionHeadSeq') ?? 0) + 1);
 
-    $.ajax({
+    const pendingXhr = $select.data('sectionHeadXhr');
+    if (pendingXhr) {
+        pendingXhr.abort();
+        $select.removeData('sectionHeadXhr');
+    }
+}
+
+/**
+ * Active Section Heads (position 3) of the CSR's business process group; the server filters the list.
+ * The saved Section Head is selected only while still in that list, otherwise the selection resets.
+ * Only the latest request for this select may fill it (a late reply for a previously opened CSR is ignored).
+ * keepSaved ({ id, name, section }, read-only modal): the saved Section Head is listed and selected even if no longer eligible.
+ */
+function getCSRSectionHeads($select, csrId, savedSectionHeadId = null, { keepSaved = null } = {}) {
+    cancelCSRSectionHeads($select);
+    const requestSeq = $select.data('sectionHeadSeq');
+
+    $select.html('<option value="" disabled selected>--Loading--</option>').trigger('change');
+
+    const xhr = $.ajax({
         method: 'get',
         url: 'get_csr_section_heads',
+        data: { csr_id: csrId },
         dataType: 'json',
         success: function (response) {
-            $select.html('<option value="" disabled selected> Select Section Head </option>');
+            if ($select.data('sectionHeadSeq') !== requestSeq) return;
 
-            const isSavedMissing = savedSectionHead && !response.some((user) => String(user.id) === String(savedSectionHead.id));
-            const users = isSavedMissing ? response.concat([savedSectionHead]) : response;
+            let users = response.users ?? [];
+
+            if (keepSaved?.id && !users.some((user) => String(user.id) === String(keepSaved.id))) {
+                users = users.concat([{ id: keepSaved.id, name: keepSaved.name, section: keepSaved.section }]);
+            }
+
+            if (!users.length) {
+                // Required select with only a disabled option: Save Review stays blocked
+                $select.empty()
+                    .append($('<option>', { value: '', text: response.message || 'No Section Head found for this business process', disabled: true, selected: true }))
+                    .trigger('change');
+                return;
+            }
+
+            $select.html('<option value="" disabled selected> Select Section Head </option>');
 
             users.forEach((user) => {
                 $('<option>', { value: user.id, text: user.section ? `${user.name} (${user.section})` : user.name }).appendTo($select);
             });
 
-            if (savedSectionHead) {
-                $select.val(String(savedSectionHead.id));
+            if (savedSectionHeadId && users.some((user) => String(user.id) === String(savedSectionHeadId))) {
+                $select.val(String(savedSectionHeadId));
             }
             $select.trigger('change');
         },
         error: function (xhr) {
-            $select.html('<option value="" disabled selected> -- Reload Again -- </option>');
+            if (xhr.statusText === 'abort' || $select.data('sectionHeadSeq') !== requestSeq) return;
+
+            $select.html('<option value="" disabled selected> -- Reload Again -- </option>').trigger('change');
             console.error('Section Head list failed:', xhr.responseText);
+        },
+        complete: function () {
+            if ($select.data('sectionHeadSeq') === requestSeq) {
+                $select.removeData('sectionHeadXhr');
+            }
         }
     });
+
+    $select.data('sectionHeadXhr', xhr);
 }

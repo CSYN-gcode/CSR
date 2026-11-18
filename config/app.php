@@ -67,7 +67,8 @@ return [
     |
     */
 
-    'timezone' => 'UTC',
+    // Same as the MySQL server (SYSTEM = UTC+8). Rows saved before this change keep their UTC clock time.
+    'timezone' => 'Asia/Manila',
 
     /*
     |--------------------------------------------------------------------------

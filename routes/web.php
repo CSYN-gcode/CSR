@@ -25,10 +25,6 @@ use Illuminate\Support\Facades\Response;
 |
 */
 
-// Route::get('/', function () {
-//     return view('past_trouble_history_record');
-// })->name('past_trouble_history_record');
-
 Route::get('/', function () {
     return view('dashboard');
 })->name('dashboard');
@@ -78,16 +74,14 @@ Route::controller(CsrDocumentController::class)->group(function () {
     Route::post('/add_csr_document', 'addCsrDocumentInfo')->name('add_csr_document');
     Route::get('/get_csr_document_by_id', 'getCsrDocumentById')->name('get_csr_document_by_id');
     Route::post('/update_csr_document_status', 'updateCsrDocumentStatus')->name('update_csr_document_status');
+    Route::post('/act_csr_approval', 'actCsrApproval')->name('act_csr_approval');
     Route::get('/download_file/{id}/{type}', 'downloadFile')->name('download_file');
     Route::get('/download_evidence_file/{id}/{type}', 'downloadEvidenceFile')->name('download_evidence_file');
     Route::get('/view_images', 'viewImages')->name('view_images');
     Route::get('/get_csr_document_list', 'getCsrDocumentList')->name('get_csr_document_list');
     Route::get('/get_csr_email_recipients', 'getCsrEmailRecipients')->name('get_csr_email_recipients');
     Route::get('/get_csr_section_heads', 'getCsrSectionHeads')->name('get_csr_section_heads');
-    // Route::get('/export_excel', 'exportExcel')->name('export_excel');
-    // Route::get('/get_count_no_of_occurrence', 'getCountOfNoOfOccurrence')->name('get_count_no_of_occurrence');
-    // Route::get('/get_device_name', 'getDeviceName')->name('get_device_name');
-    // Route::get('/get_users', 'getUsers')->name('get_users');
+    Route::get('/get_csr_dashboard_counts', 'getCsrDashboardCounts')->name('get_csr_dashboard_counts');
 });
 
 // YEC Email Recipients CONTROLLER (access limited to YecEmailRecipientsController::ALLOWED_POSITIONS)
@@ -98,12 +92,3 @@ Route::controller(YecEmailRecipientsController::class)->group(function () {
     Route::get('/get_yec_email_recipients_by_id', 'getYecEmailRecipientsById')->name('get_yec_email_recipients_by_id');
     Route::post('/update_yec_email_recipients_status', 'updateYecEmailRecipientsStatus')->name('update_yec_email_recipients_status');
 });
-
-// // Situations CONTROLLER
-// Route::controller(SituationsController::class)->group(function () {
-//     Route::get('/view_situations', 'viewSituationsInfo')->name('view_situations');
-//     Route::post('/add_situations', 'addSituationsInfo')->name('add_situations');
-//     Route::get('/get_situations_by_id', 'getSituationsById')->name('get_situations_by_id');
-//     Route::post('/update_situations_status', 'updateSituationsStatus')->name('update_situations_status');
-//     Route::get('/get_situations', 'getSituations')->name('get_situations');
-// });

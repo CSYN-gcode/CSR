@@ -171,7 +171,8 @@ function updateCustomersStatus(id, dtCustomers) {
     });
 }
 
-function getCustomerName(cboElement, customerId = null){
+// customerName (optional): keeps a saved customer listed even when it is no longer in the dropdown list
+function getCustomerName(cboElement, customerId = null, customerName = null){
     let result = '<option value="" disabled selected> Select Customer Name </option>';
     $.ajax({
         method: "get",
@@ -192,6 +193,9 @@ function getCustomerName(cboElement, customerId = null){
             }
             cboElement.html(result);
             if(customerId != null){
+                if(customerName != null && !response.some((customer) => String(customer.id) === String(customerId))){
+                    $('<option>', { value: customerId, text: customerName }).appendTo(cboElement);
+                }
                 cboElement.val(customerId).trigger('change');
             }
         },

@@ -45,39 +45,40 @@ return [
             'auth_mode' => null,
         ],
 
-        'ses' => [
-            'transport' => 'ses',
-        ],
+        // 'ses' => [
+        //     'transport' => 'ses',
+        // ],
 
-        'mailgun' => [
-            'transport' => 'mailgun',
-        ],
+        // 'mailgun' => [
+        //     'transport' => 'mailgun',
+        // ],
 
-        'postmark' => [
-            'transport' => 'postmark',
-        ],
+        // 'postmark' => [
+        //     'transport' => 'postmark',
+        // ],
 
-        'sendmail' => [
-            'transport' => 'sendmail',
-            'path' => env('MAIL_SENDMAIL_PATH', '/usr/sbin/sendmail -t -i'),
-        ],
+        // 'sendmail' => [
+        //     'transport' => 'sendmail',
+        //     'path' => env('MAIL_SENDMAIL_PATH', '/usr/sbin/sendmail -t -i'),
+        // ],
 
+        // Used by CSR Documents test mode (config/csr.php mail_test_mode): writes emails to the log instead of sending
         'log' => [
             'transport' => 'log',
             'channel' => env('MAIL_LOG_CHANNEL'),
         ],
 
-        'array' => [
-            'transport' => 'array',
-        ],
+        // 'array' => [
+        //     'transport' => 'array',
+        // ],
 
-        'failover' => [
-            'transport' => 'failover',
-            'mailers' => [
-                'smtp',
-                'log',
-            ],
-        ],
+        // 'failover' => [
+        //     'transport' => 'failover',
+        //     'mailers' => [
+        //         'smtp',
+        //         'log',
+        //     ],
+        // ],
     ],
 
     /*

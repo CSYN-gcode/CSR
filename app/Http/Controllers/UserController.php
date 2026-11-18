@@ -29,22 +29,15 @@ class UserController extends Controller
             return $result;
         })
         ->addColumn('position_label', function($user_details){
+            // Labels from config/csr.php 'positions'; a value missing there is shown as-is
+            $position = config('csr.positions.' . (int) $user_details->position);
+            $isKnown = $position && is_numeric($user_details->position);
+            $badge = $isKnown ? $position['badge'] : 'bg-danger';
+            $label = $isKnown ? $position['label'] : 'Unknown (' . e($user_details->position) . ')';
+
             $result = "";
             $result .= "<center>";
-
-            if($user_details->position == 0){
-                $result .= "<span class='badge rounded-pill bg-primary'>Admin</span>";
-            }else if($user_details->position == 1){
-                $result .= "<span class='badge rounded-pill bg-info'>QC Inspector</span>";
-            }else if($user_details->position == 2){
-                $result .= "<span class='badge rounded-pill bg-warning'>QC Supervisor</span>";
-            }else if($user_details->position == 3){
-                $result .= "<span class='badge rounded-pill bg-secondary'>Section Head</span>";
-            }else if($user_details->position == 4){
-                $result .= "<span class='badge rounded-pill bg-dark'>QAS Validator</span>";
-            }else{
-                $result .= "<span class='badge rounded-pill bg-danger'>Inactive</span>";
-            }
+            $result .= "<span class='badge rounded-pill {$badge}'>{$label}</span>";
             $result .= "</center>";
 
             return $result;
@@ -69,7 +62,7 @@ class UserController extends Controller
     public function addUsersInfo(Request $request){
         $validation = array(
             'rapidx_user_id' => ['required', 'string', 'max:255'],
-            'position' => ['required', 'string', 'max:255']
+            'position' => ['required', 'in:' . implode(',', array_keys(config('csr.positions')))]
         );
 
         $data = $request->all();
