@@ -230,8 +230,11 @@
 
                                                 <div class="form-group">
                                                     <label>Email Recipients</label>
-                                                    <select class="form-control select2bs5 selectRecipients" name="recipients[]" id="selectRecipients" multiple required>
+                                                    {{-- Options = active YEC recipients of the selected business processes (config csr.yec_section_groups), reloaded on change --}}
+                                                    {{-- Select2 is set up in CsrDocuments.js (dropdownParent = this form), not by the modal's .select2bs5 setup --}}
+                                                    <select class="form-control selectRecipients" name="recipients[]" id="selectRecipients" multiple required>
                                                     </select>
+                                                    <small class="form-text text-muted csr-recipients-hint d-none"></small>
                                                 </div>
                                             </div>
 

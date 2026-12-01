@@ -20,7 +20,7 @@ $user_level = 0;
                     You will see the module_id on the table inside modules(table) under db_rapidx(database) since Customer Claim Database System id is 11
                     you are free to change below module_id equals to your module_id
                 -->
-                @if ($_SESSION['rapidx_user_accesses'][$index]['module_id'] == 51)
+                @if ($_SESSION['rapidx_user_accesses'][$index]['module_id'] == 55)
                     <!-- 55- CSR -->
                     @php
                         $isAuthorized = true;

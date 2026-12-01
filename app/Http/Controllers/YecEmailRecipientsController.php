@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Validator;
 class YecEmailRecipientsController extends Controller
 {
     // 0-Admin, 1-QAS DCC, 4-QAS Validator (QAS only)
-    const ALLOWED_POSITIONS = [0, 1, 4];
+    const ALLOWED_POSITIONS = [0, 1];
 
     public function __construct(){
         $this->middleware(function ($request, $next) {

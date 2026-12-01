@@ -95,6 +95,56 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | YEC section groups (who can be picked as a CSR's YEC Email Recipient)
+    |--------------------------------------------------------------------------
+    |
+    | Separate from 'section_groups' (that one maps users.section; this one maps
+    | yec_email_recipients.section, a free-text field of the YEC Email Recipients module).
+    | Each of a CSR's business process values is looked up in each group's 'csr_values';
+    | several values give the union of their groups (each recipient once).
+    | Every ACTIVE YEC recipient whose section is in that group's 'recipient_values' can be picked.
+    | Case and surrounding spaces are ignored. A CSR value that is in no group matches nothing
+    | (a warning is written to laravel.log); nothing is guessed.
+    |
+    | Used by the CSR form's Email Recipients dropdown AND the server check on save, so both agree.
+    | Fill this in from your real data:
+    |   SELECT section, COUNT(*) AS n, SUM(status = 0) AS active
+    |   FROM yec_email_recipients GROUP BY section ORDER BY section;
+    |
+    */
+
+    'yec_section_groups' => [
+
+        // Starting values only: VERIFY against the query above before going live.
+        'PPS' => [
+            'csr_values'       => ['PPS', 'PPD'],
+            'recipient_values' => ['PPS', 'PPD'],
+        ],
+
+        'TS' => [
+            'csr_values'       => ['TS'],
+            'recipient_values' => ['TS'],
+        ],
+
+        'CN' => [
+            'csr_values'       => ['CN'],
+            'recipient_values' => ['CN'],
+        ],
+
+        'YF' => [
+            'csr_values'       => ['YF'],
+            'recipient_values' => ['YF'],
+        ],
+
+        // Add any other group found in your query results, in the same shape:
+        // 'GROUP_NAME' => [
+        //     'csr_values'       => ['...'],
+        //     'recipient_values' => ['...'],
+        // ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | User positions (users.position)
     |--------------------------------------------------------------------------
     |

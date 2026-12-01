@@ -333,8 +333,9 @@ class CsrDocumentController extends Controller
                 'date_applied' => 'required',
                 'change_description' => 'required',
                 'review_due_date' => 'required|date',
+                // Active, existing and in the CSR's YEC section groups: checked below with YecEmailRecipients::activeForBusinessProcesses
                 'recipients' => 'required|array|min:1',
-                'recipients.*' => 'exists:yec_email_recipients,id',
+                'recipients.*' => 'required|integer|distinct',
 
                 'pdf_attachment' => $this->pdfUploadRules(),
                 'excel_attachment' => $this->excelUploadRules(), // xlsx/xls only (.csv no longer accepted)
@@ -356,6 +357,12 @@ class CsrDocumentController extends Controller
                 'business_process.*.string'   => 'A selected Business Process / Section is not in the list.',
                 'business_process.*.distinct' => 'A Business Process / Section is selected more than once.',
                 'business_process.*.in'       => 'A selected Business Process / Section is not in the list.',
+                'recipients.required'         => 'Select at least one Email Recipient. If none is listed, ask QAS to add a YEC Email Recipient for this business process.',
+                'recipients.array'            => 'Select at least one Email Recipient.',
+                'recipients.min'              => 'Select at least one Email Recipient. If none is listed, ask QAS to add a YEC Email Recipient for this business process.',
+                'recipients.*.required'       => 'A selected Email Recipient is empty.',
+                'recipients.*.integer'        => 'A selected Email Recipient is not in the list.',
+                'recipients.*.distinct'       => 'An Email Recipient is selected more than once.',
             ];
 
             $data = $request->all();
@@ -379,6 +386,13 @@ class CsrDocumentController extends Controller
                     }
                 } else if (!in_array((int) $globalUser->position, self::DCC_PART_POSITIONS, true)) {
                     return response()->json(['result' => '0', 'error' => ['status' => ['You are not allowed to add a CSR.']]], 403);
+                }
+
+                // Recipients must be active YEC recipients of the CSR's business processes, even when posted directly
+                $invalidRecipients = $this->getInvalidRecipientMessages($request->recipients, $businessProcesses);
+
+                if (!empty($invalidRecipients)) {
+                    return response()->json(['result' => '0', 'error' => ['recipients' => $invalidRecipients]], 422);
                 }
 
                 // Title and Rev No. always come from the lookup, never from the (readonly) posted fields.
@@ -858,8 +872,63 @@ class CsrDocumentController extends Controller
     }
 
     // Lives here (not in YecEmailRecipientsController) so it isn't limited to that module's positions
+    // Only the active YEC recipients of the posted business processes (business_process[]); none selected = empty list
     public function getCsrEmailRecipients(Request $request){
-        return YecEmailRecipients::where('status', 0)->orderBy('name')->get(['id', 'name', 'email', 'section']);
+        if (!session('global_user')) {
+            return response()->json(['result' => '0', 'message' => 'Your session has expired. Please log in again.'], 401);
+        }
+
+        $businessProcesses = $this->getPostedBusinessProcesses($request->input('business_process'));
+
+        if (empty($businessProcesses)) {
+            return response()->json([]);
+        }
+
+        return response()->json(YecEmailRecipients::activeForBusinessProcesses($businessProcesses));
+    }
+
+    // Posted business process values that are in config('csr.business_processes'), in that order (anything else is ignored)
+    private function getPostedBusinessProcesses($posted){
+        $posted = array_map(function ($value) {
+            return strtoupper(trim((string) $value));
+        }, array_filter((array) $posted, 'is_scalar'));
+
+        return array_values(array_intersect(config('csr.business_processes', []), $posted));
+    }
+
+    /**
+     * Server check of the posted YEC recipients against the CSR's business processes (same lookup as the dropdown).
+     * Returns one message per bad recipient: doesn't exist, inactive, or section not in the business process groups.
+     */
+    private function getInvalidRecipientMessages(array $recipientIds, array $businessProcesses){
+        $allowedIds = YecEmailRecipients::activeForBusinessProcesses($businessProcesses)
+            ->pluck('id')
+            ->map(function ($id) { return (int) $id; })
+            ->all();
+
+        $recipientIds = array_values(array_unique(array_map('intval', $recipientIds)));
+        $found = YecEmailRecipients::whereIn('id', $recipientIds)->get(['id', 'name', 'section', 'status'])->keyBy('id');
+        $businessProcessText = implode(', ', $businessProcesses);
+        $messages = [];
+
+        foreach ($recipientIds as $recipientId) {
+            if (in_array($recipientId, $allowedIds, true)) {
+                continue;
+            }
+
+            $recipient = $found->get($recipientId);
+
+            if (!$recipient) {
+                $messages[] = 'A selected email recipient no longer exists. Please reselect the recipients.';
+            } else if ((int) $recipient->status !== 0) {
+                $messages[] = "{$recipient->name} is inactive. Please remove this recipient.";
+            } else {
+                $section = trim((string) $recipient->section) !== '' ? trim((string) $recipient->section) : 'none';
+                $messages[] = "{$recipient->name} (section {$section}) is not a YEC email recipient for {$businessProcessText}.";
+            }
+        }
+
+        return array_values(array_unique($messages));
     }
 
     // Section Head dropdown: only the Section Heads of the CSR's business process group (same rule for every user)

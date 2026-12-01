@@ -138,6 +138,19 @@ $(document).ready(function () {
         dropdownParent: $('#businessProcess').closest('form')
     });
 
+    // YEC Email Recipients: set up once here (not by the modal's .select2bs5 setup); the options are
+    // refreshed from the selected business processes without re-creating the widget
+    $('#selectRecipients').select2({
+        theme: 'bootstrap-5',
+        width: '100%',
+        placeholder: 'Select email recipients',
+        dropdownParent: $('#selectRecipients').closest('form'),
+        language: {
+            // Empty list: "Select a business process first" / "No YEC email recipient found ..."
+            noResults: () => $('#selectRecipients').data('emptyText') || 'No results found'
+        }
+    });
+
     // --------------------------------------
     // Bind all event handlers
     // --------------------------------------
@@ -202,7 +215,7 @@ function resetCSR(formSelector, formPart2Selector) {
     $form.find('#txtCSRId, #txtCSRLoadedStatus').val(''); // reset() doesn't clear hidden inputs
     cancelCSRDocumentNoList($form.find('#documentNo'));   // a late list reply for the previous CSR must not fill it
     $form.find('#documentNo').html('<option value="" disabled selected> Select Document No. </option>');
-    $form.find('#selectRecipients').empty();
+    resetCSRRecipients($form.find('#selectRecipients'));    // before the business process reset (its change reloads the recipients)
     resetCSRBusinessProcesses($form.find('#businessProcess'));
  
     ['pdf', 'excel'].forEach((key) => resetReuploadUI($form, key, { required: true }));
@@ -306,13 +319,21 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
         });
     });
 
+    // Business Process change (Add / Edit): reload the YEC Email Recipients of the selected business processes.
+    // Ignored in View mode, where the saved recipients are shown as they are.
+    $form.on('change', '#businessProcess', function () {
+        const $recipients = $form.find('#selectRecipients');
+        if ($recipients.data('recipientMode') !== 'edit') return;
+        reloadCSRRecipientOptions($recipients, $(this).val() || []);
+    });
+
     $addButtonCSR.on('click', function () {
         csrFetchSeq++;                 // a late reply for a previously opened CSR must not fill the Add form
         $modal.removeData('csrId');    // no CSR open: refreshCSRAfterAction leaves this modal alone
         resetCSR($form, $formPart2);
         getCustomerName($('.selectCustomer'));
         getCSRDocumentNoList($form.find('.selectDocumentNo'));
-        getCSREmailRecipients($form.find('#selectRecipients'));
+        // Email Recipients stay empty until a business process is picked (resetCSR set the hint)
 
         setFormDisabled($form, false);
         setFormDisabled($formPart2, true);
@@ -1018,7 +1039,14 @@ function populatePart1(response, $form) {
  
     // Saved customer stays listed even if it is no longer in the dropdown list
     getCustomerName($('.selectCustomer'), response.customer_info?.id ?? null, response.customer_info?.customer_name ?? null);
-    getCSREmailRecipients($form.find('#selectRecipients'), response.email_recipients_info ?? []);
+    // Edit: the saved recipients are reselected when the business process change below loads the filtered list
+    // (those that no longer match are dropped with a warning). View: the saved recipients exactly as saved.
+    const $recipients = $form.find('#selectRecipients');
+    if (response.permissions?.edit_dcc) {
+        setCSRPendingRecipients($recipients, response.email_recipients_info ?? []);
+    } else {
+        showSavedCSRRecipients($recipients, response.email_recipients_info ?? []);
+    }
     setCSRBusinessProcesses($form.find('#businessProcess'), response.business_process_list ?? [], {
         keepSaved: !response.permissions?.edit_dcc,
     });
@@ -1471,29 +1499,104 @@ function renderCSRBusinessProcesses(data, type) {
     return $wrap.prop('outerHTML');
 }
 
+/* ---------- YEC Email Recipients (filtered by business process) ---------- */
+
+let csrRecipientSeq = 0; // a late list reply for an older business process selection must not fill the dropdown
+
+const CSR_RECIPIENT_HINTS = {
+    noBusinessProcess: 'Select a business process first',
+    noMatch:           'No YEC email recipient found for this business process',
+    loading:           'Loading email recipients...',
+    failed:            'Failed to load email recipients.',
+};
+
+const formatCSRRecipient = (recipient) => `${recipient.name} <${recipient.email}> (${recipient.section})`;
+
+// Hint under the select and the text of an empty dropdown ('' hides the hint)
+function setCSRRecipientHint($select, text) {
+    $select.data('emptyText', text || '');
+    $select.closest('.form-group').find('.csr-recipients-hint').text(text || '').toggleClass('d-none', !text);
+}
+
+// Add / reset: no options until a business process is picked
+function resetCSRRecipients($select) {
+    csrRecipientSeq++;
+    $select.removeData('pendingRecipients').data('recipientMode', 'edit');
+    $select.empty().trigger('change');
+    setCSRRecipientHint($select, CSR_RECIPIENT_HINTS.noBusinessProcess);
+}
+
+// View mode: the saved recipients exactly as saved (no list request, no filter)
+function showSavedCSRRecipients($select, savedRecipients) {
+    csrRecipientSeq++;
+    $select.removeData('pendingRecipients').data('recipientMode', 'view').empty();
+    savedRecipients.forEach((recipient) => {
+        $('<option>', { value: recipient.id, text: formatCSRRecipient(recipient), selected: true }).appendTo($select);
+    });
+    $select.trigger('change');
+    setCSRRecipientHint($select, '');
+}
+
+// Edit mode: the saved recipients to reselect once the filtered list is loaded
+function setCSRPendingRecipients($select, savedRecipients) {
+    $select.data({
+        recipientMode: 'edit',
+        pendingRecipients: savedRecipients.map((recipient) => ({ id: String(recipient.id), label: formatCSRRecipient(recipient) })),
+    });
+}
+
 /**
- * Active YEC email recipients. Saved recipients stay listed and selected even if disabled since.
+ * Loads the active YEC recipients of the selected business processes (the server uses the same lookup as its
+ * save check). Selected recipients that are still listed stay selected; the others are removed and named in a warning.
  */
-function getCSREmailRecipients($select, savedRecipients = []) {
-    $select.empty();
+function reloadCSRRecipientOptions($select, businessProcesses) {
+    const seq = ++csrRecipientSeq;
+    const current = $select.find('option:selected').map(function () {
+        return { id: String(this.value), label: $(this).text() };
+    }).get();
+    const wanted = $select.data('pendingRecipients') ?? current; // saved recipients on the first load of Edit
+
+    if (!businessProcesses.length) {
+        // Kept until a business process is picked again
+        $select.data('pendingRecipients', wanted).empty().trigger('change');
+        setCSRRecipientHint($select, CSR_RECIPIENT_HINTS.noBusinessProcess);
+        return;
+    }
+
+    setCSRRecipientHint($select, CSR_RECIPIENT_HINTS.loading);
 
     $.ajax({
         method: 'get',
         url: 'get_csr_email_recipients',
+        data: { business_process: businessProcesses },
         dataType: 'json',
         success: function (response) {
-            const savedIds = savedRecipients.map((recipient) => String(recipient.id));
-            const missingSaved = savedRecipients.filter((saved) => !response.some((recipient) => String(recipient.id) === String(saved.id)));
+            if (seq !== csrRecipientSeq) return;
 
-            response.concat(missingSaved).forEach((recipient) => {
-                $('<option>', { value: recipient.id, text: `${recipient.name} <${recipient.email}> (${recipient.section})` }).appendTo($select);
+            const list = Array.isArray(response) ? response : [];
+            const listedIds = list.map((recipient) => String(recipient.id));
+            const kept = wanted.filter((item) => listedIds.includes(item.id));
+            const removed = wanted.filter((item) => !listedIds.includes(item.id));
+
+            $select.removeData('pendingRecipients').empty();
+            list.forEach((recipient) => {
+                $('<option>', { value: recipient.id, text: formatCSRRecipient(recipient) }).appendTo($select);
             });
+            $select.val(kept.map((item) => item.id)).trigger('change');
 
-            $select.val(savedIds).trigger('change');
+            setCSRRecipientHint($select, list.length ? '' : CSR_RECIPIENT_HINTS.noMatch);
+
+            if (removed.length) {
+                showWarning(`These email recipients were removed because they don't match the selected business process or are no longer active: ${removed.map((item) => item.label).join(', ')}`);
+            }
         },
         error: function (xhr) {
+            if (seq !== csrRecipientSeq) return;
+
             console.error('Email recipients list failed:', xhr.responseText);
-            showError('Failed to load email recipients.');
+            $select.data('pendingRecipients', wanted).empty().trigger('change'); // reselected on the next successful load
+            setCSRRecipientHint($select, CSR_RECIPIENT_HINTS.failed);
+            showError(CSR_RECIPIENT_HINTS.failed);
         }
     });
 }
