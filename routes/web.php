@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\CustomersController;
 use App\Http\Controllers\CsrDocumentController;
+use App\Http\Controllers\CsrMonitoringController;
 use App\Http\Controllers\YecEmailRecipientsController;
 // use App\Http\Controllers\SituationsController;
 // use App\Http\Controllers\CsrDocumentController;
@@ -82,6 +83,20 @@ Route::controller(CsrDocumentController::class)->group(function () {
     Route::get('/get_csr_email_recipients', 'getCsrEmailRecipients')->name('get_csr_email_recipients');
     Route::get('/get_csr_section_heads', 'getCsrSectionHeads')->name('get_csr_section_heads');
     Route::get('/get_csr_dashboard_counts', 'getCsrDashboardCounts')->name('get_csr_dashboard_counts');
+
+    // Step 3 (QAS Review) and Step 4 (SCM Approval)
+    Route::post('/upload_csr_matrix_version', 'uploadCsrMatrixVersion')->name('upload_csr_matrix_version');
+    Route::post('/submit_csr_to_scm', 'submitCsrToScm')->name('submit_csr_to_scm');
+    Route::post('/act_csr_scm_approval', 'actCsrScmApproval')->name('act_csr_scm_approval');
+    // Logged downloads; {version} is a CSR Matrix version number (1 = DCC file) or "latest"
+    Route::get('/download_csr_matrix/{id}/{version}', 'downloadCsrMatrix')->name('download_csr_matrix');
+    Route::get('/download_csr_manual/{id}', 'downloadCsrManual')->name('download_csr_manual');
+});
+
+// Step 10: Dashboard monitoring table (annual review)
+Route::controller(CsrMonitoringController::class)->group(function () {
+    Route::get('/view_csr_monitoring', 'viewCsrMonitoring')->name('view_csr_monitoring');
+    Route::get('/get_csr_monitoring_filters', 'getCsrMonitoringFilters')->name('get_csr_monitoring_filters');
 });
 
 // YEC Email Recipients CONTROLLER (access limited to YecEmailRecipientsController::ALLOWED_POSITIONS)

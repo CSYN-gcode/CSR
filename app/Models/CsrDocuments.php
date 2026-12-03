@@ -15,12 +15,48 @@ class CsrDocuments extends Model
 {
     use HasFactory;
 
-    // Overdue: the Review Staff must act at 2 (For Review) and 5 (Disapproved)
-    const OVERDUE_STATUSES = [2, 5];
+    /**
+     * csr_documents.status, in workflow order (realigned by migration 2026_12_03_100000; old -> new: 1->1, 2->4, 3->8, 4->5, 5->6, 6->7).
+     * Always use these constants, never the bare numbers. The JS receives STATUS_CODES as CSR_STATUS (js_links.blade.php).
+     */
+    const STATUS_PENDING = 1;          // Steps 1-2: DCC prepares and uploads
+    const STATUS_FOR_QAS_REVIEW = 2;   // Step 3: QAS Staff reviews / re-uploads the CSR Matrix
+    const STATUS_FOR_SCM_APPROVAL = 3; // Step 4: SCM approves (-> 4) or disapproves (-> 2)
+    const STATUS_FOR_REVIEW = 4;       // Steps 5-6: Review Staff
+    const STATUS_FOR_APPROVAL = 5;     // Steps 7-8: Section Head, then QAS Head
+    const STATUS_DISAPPROVED = 6;      // Returned to the Review Staff by the Section Head or QAS Head
+    const STATUS_DONE = 7;             // Step 9
+    const STATUS_CANCELLED = 8;
+
+    const STATUS_LABELS = [
+        self::STATUS_PENDING => 'Pending',
+        self::STATUS_FOR_QAS_REVIEW => 'For QAS Review',
+        self::STATUS_FOR_SCM_APPROVAL => 'For SCM Approval',
+        self::STATUS_FOR_REVIEW => 'For Review',
+        self::STATUS_FOR_APPROVAL => 'For Approval',
+        self::STATUS_DISAPPROVED => 'Disapproved',
+        self::STATUS_DONE => 'Done',
+        self::STATUS_CANCELLED => 'Cancelled',
+    ];
+
+    // Same values by name, for the JS (CSR_STATUS.FOR_QAS_REVIEW etc.)
+    const STATUS_CODES = [
+        'PENDING' => self::STATUS_PENDING,
+        'FOR_QAS_REVIEW' => self::STATUS_FOR_QAS_REVIEW,
+        'FOR_SCM_APPROVAL' => self::STATUS_FOR_SCM_APPROVAL,
+        'FOR_REVIEW' => self::STATUS_FOR_REVIEW,
+        'FOR_APPROVAL' => self::STATUS_FOR_APPROVAL,
+        'DISAPPROVED' => self::STATUS_DISAPPROVED,
+        'DONE' => self::STATUS_DONE,
+        'CANCELLED' => self::STATUS_CANCELLED,
+    ];
+
+    // Overdue: the Review Staff must act at For Review and Disapproved
+    const OVERDUE_STATUSES = [self::STATUS_FOR_REVIEW, self::STATUS_DISAPPROVED];
 
     /**
      * The only overdue rule (the csr:notify-overdue emails and the dashboard count both use it, so they can't disagree):
-     *   status 2 or 5 AND review_due_date (DATE) earlier than today, today taken in the app timezone (config/app.php),
+     *   status For Review or Disapproved AND review_due_date (DATE) earlier than today, today taken in the app timezone (config/app.php),
      *   not MySQL's CURDATE() (the database server may use another timezone).
      * Overdue from the day AFTER the due date; a NULL due date is never overdue.
      * Returns [sql, bindings] for whereRaw() or a SUM(CASE WHEN ...) in a grouped query.
@@ -90,6 +126,39 @@ class CsrDocuments extends Model
     // Every approval round, oldest first
     public function approvals_info(){
         return $this->hasMany(CsrApprovals::class, 'csr_id', 'id')->where('status', '!=', 3)->whereNull('deleted_at')->orderBy('round')->orderBy('approval_level');
+    }
+
+    // Step 3: CSR Matrix versions uploaded by QAS Staff (version 2, 3, ...; version 1 is the DCC file in csr_attachments)
+    public function matrix_versions_info(){
+        return $this->hasMany(CsrMatrixVersions::class, 'csr_id', 'id')->whereNull('deleted_at')->orderBy('version_no');
+    }
+
+    // Step 4: SCM submissions and decisions, oldest round first
+    public function scm_approvals_info(){
+        return $this->hasMany(CsrScmApprovals::class, 'csr_id', 'id')->whereNull('deleted_at')->orderBy('round');
+    }
+
+    // Activity log (Steps 3 and 4), newest first
+    public function activity_logs_info(){
+        return $this->hasMany(CsrActivityLogs::class, 'csr_id', 'id')->orderBy('id', 'desc');
+    }
+
+    /**
+     * Not obsolete: every row except a Done row that has a newer Done row with the same document_no
+     * (same rule as the Obsolete tab in CsrDocumentController::applyStatusTabFilter).
+     */
+    public function scopeWithoutObsolete($query){
+        return $query->where(function ($outer) {
+            $outer->where('csr_documents.status', '<>', self::STATUS_DONE)
+                ->orWhereNotExists(function ($sub) {
+                    $sub->select(\Illuminate\Support\Facades\DB::raw(1))
+                        ->from('csr_documents as newer')
+                        ->whereColumn('newer.document_no', 'csr_documents.document_no')
+                        ->whereColumn('newer.id', '>', 'csr_documents.id')
+                        ->where('newer.status', self::STATUS_DONE)
+                        ->whereNull('newer.deleted_at');
+                });
+        });
     }
 
     /**

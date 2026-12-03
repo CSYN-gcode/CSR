@@ -154,11 +154,26 @@ return [
     |
     */
 
+    // 4: QAS Staff (Step 3, QAS Review; was labelled "QAS Validator"). 5: SCM Approver (Step 4).
+    // Which positions may act at each step: constants at the top of CsrDocumentController.
     'positions' => [
         0 => ['label' => 'Admin',         'badge' => 'bg-primary'],
         1 => ['label' => 'QAS DCC',       'badge' => 'bg-info'],
         2 => ['label' => 'Review Staff',  'badge' => 'bg-warning'],
         3 => ['label' => 'Section Head',  'badge' => 'bg-secondary'],
-        4 => ['label' => 'QAS Validator', 'badge' => 'bg-dark'],
+        4 => ['label' => 'QAS Staff',     'badge' => 'bg-dark'],
+        5 => ['label' => 'SCM Approver',  'badge' => 'bg-success'],
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Dashboard monitoring table (annual review)
+    |--------------------------------------------------------------------------
+    |
+    | A row turns red when its Next Annual Review Date is this many days away or fewer,
+    | and red with an "Overdue" label once the date has passed.
+    |
+    */
+
+    'annual_review_warning_days' => (int) env('CSR_ANNUAL_REVIEW_WARNING_DAYS', 30),
 ];

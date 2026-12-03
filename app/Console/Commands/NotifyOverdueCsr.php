@@ -10,9 +10,9 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
 /**
- * Daily overdue emails, ONE email per overdue CSR (no digest), every day until the CSR leaves status 2 or 5.
+ * Daily overdue emails, ONE email per overdue CSR (no digest), every day until the CSR leaves For Review or Disapproved.
  *
- *   Overdue  CsrDocuments::overdueCondition(): status 2 (For Review) or 5 (Disapproved) AND review_due_date
+ *   Overdue  CsrDocuments::overdueCondition(): status For Review or Disapproved AND review_due_date
  *            earlier than today in the app timezone. The dashboard count uses the same rule.
  *   To       active Review Staff (position 2) AND Section Heads (position 3) whose section is in the section
  *            group(s) of the CSR's business processes (config/csr.php section_groups, same as the "for review" email)
@@ -129,7 +129,7 @@ class NotifyOverdueCsr extends Command
                 $cc = [];
             }
 
-            $isDisapproved = (int) $csr->status === 5;
+            $isDisapproved = (int) $csr->status === CsrDocuments::STATUS_DISAPPROVED;
             $daysOverdue = $csr->days_overdue;
 
             $subject = $this->cleanMailHeader(

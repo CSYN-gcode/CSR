@@ -44,11 +44,17 @@
     };
 </script>
 
+{{-- csr_documents.status codes by name (App\Models\CsrDocuments::STATUS_CODES), e.g. CSR_STATUS.FOR_QAS_REVIEW --}}
+<script>
+    const CSR_STATUS = Object.freeze(@json(\App\Models\CsrDocuments::STATUS_CODES));
+</script>
+
 <script src="@php echo asset("public/js/main/Common.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/Users.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/Customers.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/CsrDocuments.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/YecEmailRecipients.js?".date("YmdHis")) @endphp"></script>
+<script src="@php echo asset("public/js/main/Dashboard.js?".date("YmdHis")) @endphp"></script>
 {{-- <script src="@php echo asset("public/js/main/Situations.js?".date("YmdHis")) @endphp"></script>
 <script src="@php echo asset("public/js/main/PastTroubleHistory.js?".date("YmdHis")) @endphp"></script> --}}
 

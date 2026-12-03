@@ -10,6 +10,9 @@ use App\Models\CsrAttachments;
 use App\Models\CsrEvidences;
 use App\Models\CsrEvidenceFiles;
 use App\Models\CsrApprovals;
+use App\Models\CsrMatrixVersions;
+use App\Models\CsrScmApprovals;
+use App\Models\CsrActivityLogs;
 use App\Models\YecEmailRecipients;
 use App\Support\CsrMailHelpers;
 use Illuminate\Http\Request;
@@ -41,16 +44,26 @@ class CsrDocumentController extends Controller
     // QAS Head step: active users with exactly this section AND position 3
     const QAS_HEAD_SECTION = 'QAD';
 
-    // csr_documents.status
-    const CSR_STATUS_LABELS = [1 => 'Pending', 2 => 'For Review', 3 => 'Cancelled', 4 => 'For Approval', 5 => 'Disapproved', 6 => 'Done'];
+    // csr_documents.status: codes and labels live in CsrDocuments (STATUS_* constants)
+    const CSR_STATUS_LABELS = CsrDocuments::STATUS_LABELS;
 
     // users.position allowed to change each part of the CSR modal (see getEditableParts)
     const DCC_PART_POSITIONS = [0, 1, 2, 3];
+    const QAS_PART_POSITIONS = [0, 4];   // Step 3: Admin, QAS Staff
+    const SCM_POSITIONS = [0, 5];        // Step 4: Admin, SCM Approver
     const REVIEW_PART_POSITIONS = [0, 2];
 
+    // users.position values that receive the Step 3 / Step 4 emails (Admin is not emailed)
+    const QAS_STAFF_POSITION = 4;
+    const SCM_APPROVER_POSITION = 5;
+
     // csr_documents.status at which each part may be changed (see getEditableParts)
-    const DCC_PART_STATUSES = [1];       // Pending
-    const REVIEW_PART_STATUSES = [2, 5]; // For Review; Disapproved (the Review Staff updates the review, then resubmits 5 -> 4)
+    const DCC_PART_STATUSES = [CsrDocuments::STATUS_PENDING];
+    const QAS_PART_STATUSES = [CsrDocuments::STATUS_FOR_QAS_REVIEW];
+    // For Review; Disapproved (the Review Staff updates the review, then resubmits Disapproved -> For Approval)
+    const REVIEW_PART_STATUSES = [CsrDocuments::STATUS_FOR_REVIEW, CsrDocuments::STATUS_DISAPPROVED];
+
+    const LABEL_QAS_EXCEL = 'CSR Matrix - QAS (Excel)';
 
     const NO_SECTION_HEAD_MESSAGE = 'No Section Head found for this business process';
 
@@ -102,9 +115,9 @@ class CsrDocumentController extends Controller
 
     /**
      * Tab filter for the CSR list (calculated, not stored):
-     *   pending  - every status except 6 (Done), including 3 (Cancelled)
-     *   active   - status 6 rows with no newer status 6 row for the same document_no
-     *   obsolete - status 6 rows that have a newer status 6 row for the same document_no
+     *   pending  - every status except Done, including Cancelled
+     *   active   - Done rows with no newer Done row for the same document_no
+     *   obsolete - Done rows that have a newer Done row for the same document_no
      * "Newer" = higher id. rev_no is never compared.
      * A NULL document_no never matches "newer.document_no = csr_documents.document_no",
      * so those rows are always Active once Done.
@@ -115,16 +128,16 @@ class CsrDocumentController extends Controller
                 ->from('csr_documents as newer')
                 ->whereColumn('newer.document_no', 'csr_documents.document_no')
                 ->whereColumn('newer.id', '>', 'csr_documents.id')
-                ->where('newer.status', 6)
+                ->where('newer.status', CsrDocuments::STATUS_DONE)
                 ->whereNull('newer.deleted_at');
         };
 
         if ($tab === 'active') {
-            $query->where('csr_documents.status', 6)->whereNotExists($newerCompletedRevision);
+            $query->where('csr_documents.status', CsrDocuments::STATUS_DONE)->whereNotExists($newerCompletedRevision);
         } else if ($tab === 'obsolete') {
-            $query->where('csr_documents.status', 6)->whereExists($newerCompletedRevision);
+            $query->where('csr_documents.status', CsrDocuments::STATUS_DONE)->whereExists($newerCompletedRevision);
         } else { // pending (default, also for unknown values)
-            $query->where('csr_documents.status', '<>', 6);
+            $query->where('csr_documents.status', '<>', CsrDocuments::STATUS_DONE);
         }
 
         return $query;
@@ -132,18 +145,25 @@ class CsrDocumentController extends Controller
 
     /**
      * Extra list filter from the dashboard cards (csr_documents?tab=pending&filter=...), same rules as the card counts:
-     *   pending_only - status 1 only (the Pending TAB also shows every other status except Done)
-     *   overdue      - CsrDocuments::overdueCondition() (status 2 or 5, review due date before today); same rule as the overdue emails
-     *   for_approval - status 4
+     *   pending_only     - Pending only (the Pending TAB also shows every other status except Done)
+     *   for_qas_review   - For QAS Review
+     *   for_scm_approval - For SCM Approval
+     *   overdue          - CsrDocuments::overdueCondition() (For Review or Disapproved, review due date before today); same rule as the overdue emails
+     *   for_approval     - For Approval
      * Unknown or empty values: no extra filter.
      */
     private function applyListFilter($query, $filter){
-        if ($filter === 'pending_only') {
-            $query->where('csr_documents.status', 1);
+        $statusFilters = [
+            'pending_only' => CsrDocuments::STATUS_PENDING,
+            'for_qas_review' => CsrDocuments::STATUS_FOR_QAS_REVIEW,
+            'for_scm_approval' => CsrDocuments::STATUS_FOR_SCM_APPROVAL,
+            'for_approval' => CsrDocuments::STATUS_FOR_APPROVAL,
+        ];
+
+        if (isset($statusFilters[$filter])) {
+            $query->where('csr_documents.status', $statusFilters[$filter]);
         } else if ($filter === 'overdue') {
             $query->overdue();
-        } else if ($filter === 'for_approval') {
-            $query->where('csr_documents.status', 4);
         }
 
         return $query;
@@ -161,23 +181,32 @@ class CsrDocumentController extends Controller
 
         list($overdueSql, $overdueBindings) = CsrDocuments::overdueCondition();
 
+        $statusCounts = [
+            'pending_only' => CsrDocuments::STATUS_PENDING,
+            'for_qas_review' => CsrDocuments::STATUS_FOR_QAS_REVIEW,
+            'for_scm_approval' => CsrDocuments::STATUS_FOR_SCM_APPROVAL,
+            'for_approval' => CsrDocuments::STATUS_FOR_APPROVAL,
+        ];
+
+        // Status codes are integer constants, never user input
+        $sums = ["SUM(CASE WHEN {$overdueSql} THEN 1 ELSE 0 END) AS overdue"];
+        foreach ($statusCounts as $alias => $status) {
+            $sums[] = 'SUM(CASE WHEN csr_documents.status = ' . (int) $status . " THEN 1 ELSE 0 END) AS {$alias}";
+        }
+
         $counts = DB::table('csr_documents')
             ->whereNull('csr_documents.deleted_at')
-            ->selectRaw(
-                'SUM(CASE WHEN csr_documents.status = 1 THEN 1 ELSE 0 END) AS pending_only, '
-                . "SUM(CASE WHEN {$overdueSql} THEN 1 ELSE 0 END) AS overdue, "
-                . 'SUM(CASE WHEN csr_documents.status = 4 THEN 1 ELSE 0 END) AS for_approval',
-                $overdueBindings
-            )
+            ->selectRaw(implode(', ', $sums), $overdueBindings)
             ->first();
 
         // SUM over no rows is NULL
-        return response()->json([
-            'pending_only' => (int) optional($counts)->pending_only,
-            'overdue' => (int) optional($counts)->overdue,
-            'for_approval' => (int) optional($counts)->for_approval,
-            'as_of' => CsrDocuments::overdueToday(),
-        ]);
+        $result = ['overdue' => (int) optional($counts)->overdue];
+        foreach (array_keys($statusCounts) as $alias) {
+            $result[$alias] = (int) optional($counts)->{$alias};
+        }
+        $result['as_of'] = CsrDocuments::overdueToday();
+
+        return response()->json($result);
     }
 
     public function viewCsrDocumentInfo(Request $request){
@@ -185,7 +214,7 @@ class CsrDocumentController extends Controller
         // $position = optional($globalUser)->position;
         // return $position;
         // $csr_details = CsrDocuments::with(['prepared_by_info'])->orderBy('id', 'DESC')->get();
-        $csr_query = CsrDocuments::with(['customer_info','prepared_by_info','review_info','approvals_info.acted_by_info'])->whereNull('csr_documents.deleted_at');
+        $csr_query = CsrDocuments::with(['customer_info','prepared_by_info','review_info','approvals_info.acted_by_info','scm_approvals_info'])->whereNull('csr_documents.deleted_at');
         $csr_query = $this->applyStatusTabFilter($csr_query, $request->input('tab', 'pending'));
         $csr_details = $this->applyListFilter($csr_query, $request->input('filter'))->orderBy('csr_documents.id', 'DESC')->get();
 
@@ -197,15 +226,37 @@ class CsrDocumentController extends Controller
             $canManage  = $globalUser && in_array($globalUser->position, [0,1,2,3]);
             $canReviewCSR  = $globalUser->position == 0 || $globalUser->position == 2; //SuperAdmin & Reviewing Authority only is allowed
 
-            $isActive   = $csr_details->status == 1;
-            $isForReview = $csr_details->status == 2;
-            $isDisabled = $csr_details->status == 3;
-            $isForApproval = $csr_details->status == 4;
-            $isDisapproved = $csr_details->status == 5;
+            $status = (int) $csr_details->status;
+            $isActive   = $status === CsrDocuments::STATUS_PENDING;
+            $isForQasReview = $status === CsrDocuments::STATUS_FOR_QAS_REVIEW;
+            $isForScmApproval = $status === CsrDocuments::STATUS_FOR_SCM_APPROVAL;
+            $isForReview = $status === CsrDocuments::STATUS_FOR_REVIEW;
+            $isDisabled = $status === CsrDocuments::STATUS_CANCELLED;
+            $isForApproval = $status === CsrDocuments::STATUS_FOR_APPROVAL;
+            $isDisapproved = $status === CsrDocuments::STATUS_DISAPPROVED;
 
             $id = $csr_details->id;
 
-            if($isActive){
+            if ($isForQasReview) {
+                // Step 3: QAS Staff opens the CSR (download / re-upload the CSR Matrix) or submits it to SCM
+                if ($this->getEditableParts($csr_details, $globalUser)['qas']) {
+                    $result .= $this->actionButton('btn-primary btnView', 'fas fa-file-alt', $id, 'mr-1');
+                    $result .= $this->actionButton('btn-success btnSubmitScm', 'fa-paper-plane', $id, 'mr-1');
+                } else {
+                    $result .= $this->actionButton('btn-info btnView', 'fas fa-eye', $id, 'mr-1');
+                }
+
+                if ($canManage) { // same positions updateCsrDocumentStatus allows for For QAS Review -> Cancelled
+                    $result .= $this->actionButton('btn-danger btnDisable', 'fa-ban', $id);
+                }
+            } else if ($isForScmApproval) {
+                // Step 4: the Approve/Disapprove buttons are in the modal (actCsrScmApproval checks again)
+                if ($this->canActOnScm($globalUser)) {
+                    $result .= $this->actionButton('btn-success btnView', 'fas fa-check-square', $id, 'mr-1', 'true');
+                } else {
+                    $result .= $this->actionButton('btn-info btnView', 'fas fa-eye', $id, 'mr-1');
+                }
+            } else if($isActive){
                 if ($canManage) {
                     $result .= $this->actionButton('btn-secondary btnEdit', 'fa-pen-to-square', $id, 'mr-1');
                     $result .= $this->actionButton('btn-success btnFinalSubmit', 'fas fa-check-square', $id, 'mr-1');
@@ -237,13 +288,13 @@ class CsrDocumentController extends Controller
                     $result .= $this->actionButton('btn-info btnView', 'fas fa-eye', $id, 'mr-1');
                 }
             }else if ($isDisapproved){
-                // Review Staff part editable again (QAS DCC part view only); resubmit goes straight to For Approval (5 -> 4)
+                // Review Staff part editable again (QAS DCC part view only); resubmit goes straight to For Approval
                 $canEditReview = $globalUser && in_array((int) $globalUser->position, self::REVIEW_PART_POSITIONS, true);
 
                 if ($canEditReview) {
                     $result .= $this->actionButton('btn-primary btnView', 'fas fa-file-alt', $id, 'mr-1');
 
-                    // Same condition as Final Submit Review at status 2: the review was saved (updateCsrDocumentStatus checks again)
+                    // Same condition as Final Submit Review at For Review: the review was saved (updateCsrDocumentStatus checks again)
                     if($csr_details->review_info != null){
                         $result .= $this->actionButton('btn-success btnResubmitApproval', 'fa-paper-plane', $id, 'mr-1');
                     }
@@ -251,7 +302,7 @@ class CsrDocumentController extends Controller
                     $result .= $this->actionButton('btn-info btnView', 'fas fa-eye', $id, 'mr-1');
                 }
 
-                if ($canManage) { // same positions updateCsrDocumentStatus allows for 5 -> 3
+                if ($canManage) { // same positions updateCsrDocumentStatus allows for Disapproved -> Cancelled
                     $result .= $this->actionButton('btn-danger btnDisable', 'fa-ban', $id);
                 }
             }else{
@@ -265,13 +316,30 @@ class CsrDocumentController extends Controller
             $result = "";
             $result .= "<center>";
 
-            if($csr_details->status == 1){
+            $status = (int) $csr_details->status;
+            $latestScmDisapproval = $this->getLatestScmDisapproval($csr_details->scm_approvals_info);
+
+            if($status === CsrDocuments::STATUS_PENDING){
                 $result .= "<span class='badge rounded-pill bg-info'>Pending</span>";
-            }else if($csr_details->status == 3){
+            }else if($status === CsrDocuments::STATUS_FOR_QAS_REVIEW){
+                $result .= "<span class='badge rounded-pill bg-indigo'>For QAS Review</span>";
+
+                // Returned by SCM: the latest SCM round was disapproved
+                $latestScm = $csr_details->scm_approvals_info->sortByDesc('round')->first();
+                if ($latestScm && (int) $latestScm->status === CsrScmApprovals::STATUS_DISAPPROVED) {
+                    $result .= "<br><small class='text-muted'>Returned by SCM, " . e($this->formatMailDate($latestScm->acted_at, false)) . '</small>';
+                }
+            }else if($status === CsrDocuments::STATUS_FOR_SCM_APPROVAL){
+                $result .= "<span class='badge rounded-pill bg-purple'>For SCM Approval</span>";
+
+                if ($latestScmDisapproval) {
+                    $result .= "<br><small class='text-muted'>Resubmitted after SCM disapproval</small>";
+                }
+            }else if($status === CsrDocuments::STATUS_CANCELLED){
                 $result .= "<span class='badge rounded-pill bg-danger'>Cancelled</span>";
-            }else if($csr_details->status == 2){
+            }else if($status === CsrDocuments::STATUS_FOR_REVIEW){
                 $result .= "<span class='badge rounded-pill bg-primary'>For Review</span>";
-            }else if($csr_details->status == 4){
+            }else if($status === CsrDocuments::STATUS_FOR_APPROVAL){
                 // Current step comes from csr_approvals; CSRs sent before approver tracking show no step
                 $pendingStep = $this->getPendingApprovalStep($csr_details->approvals_info);
                 $stepLabel = $pendingStep ? ' (' . $this->getApprovalStepLabel($pendingStep->approval_level) . ')' : '';
@@ -281,7 +349,7 @@ class CsrDocumentController extends Controller
                 if ($this->getLatestDisapproval($csr_details->approvals_info)) {
                     $result .= "<br><small class='text-muted'>Resubmitted after disapproval</small>";
                 }
-            }else if($csr_details->status == 5){
+            }else if($status === CsrDocuments::STATUS_DISAPPROVED){
                 $result .= "<span class='badge rounded-pill bg-danger'>Disapproved</span>";
 
                 // CSRs disapproved before approver tracking have no row: no note
@@ -291,7 +359,7 @@ class CsrDocumentController extends Controller
                         . ' (' . e($this->getApprovalStepLabel($disapproval->approval_level)) . '), '
                         . e($this->formatMailDate($disapproval->acted_at, false)) . '</small>';
                 }
-            }else if($csr_details->status == 6){
+            }else if($status === CsrDocuments::STATUS_DONE){
                 $result .= "<span class='badge rounded-pill bg-success'>Done</span>";
             }
             $result .= "</center>";
@@ -829,7 +897,11 @@ class CsrDocumentController extends Controller
             'review_info.reviewed_by_info',
             'review_info.section_head_info',
             'approvals_info.assigned_user_info',
-            'approvals_info.acted_by_info'
+            'approvals_info.acted_by_info',
+            'matrix_versions_info.uploaded_by_info',
+            'scm_approvals_info.submitted_by_info',
+            'scm_approvals_info.acted_by_info',
+            'activity_logs_info.user_info',
         ])->whereNull('deleted_at')->where('id', $request->id)->first();
 
         if (!$csr) {
@@ -849,11 +921,25 @@ class CsrDocumentController extends Controller
             'round' => (int) $latestDisapproval->round,
         ] : null);
 
+        // Steps 3-4: CSR Matrix versions (v1 = DCC), SCM history and the latest SCM disapproval (QAS notice)
+        $csr->setAttribute('matrix_history', $this->getMatrixHistory($csr));
+
+        $latestScmDisapproval = $this->getLatestScmDisapproval($csr->scm_approvals_info);
+        $csr->setAttribute('latest_scm_disapproval', $latestScmDisapproval ? [
+            'by' => optional($latestScmDisapproval->acted_by_info)->name ?? 'N/A',
+            'acted_at' => $this->formatMailDate($latestScmDisapproval->acted_at),
+            'remarks' => $latestScmDisapproval->remarks,
+            'round' => (int) $latestScmDisapproval->round,
+            'matrix_version_no' => (int) $latestScmDisapproval->matrix_version_no,
+        ] : null);
+
         $editable = $this->getEditableParts($csr, $globalUser);
         $csr->setAttribute('permissions', [
             'edit_dcc' => $editable['dcc'],
+            'edit_qas' => $editable['qas'],
             'edit_review' => $editable['review'],
-            'act_approval' => (int) $csr->status === 4 && $this->canActOnApprovalStep($this->getPendingApprovalStep($csr->approvals_info), $globalUser),
+            'act_scm' => (int) $csr->status === CsrDocuments::STATUS_FOR_SCM_APPROVAL && $this->canActOnScm($globalUser),
+            'act_approval' => (int) $csr->status === CsrDocuments::STATUS_FOR_APPROVAL && $this->canActOnApprovalStep($this->getPendingApprovalStep($csr->approvals_info), $globalUser),
         ]);
 
         return $csr;
@@ -951,23 +1037,35 @@ class CsrDocumentController extends Controller
         $globalUser = session('global_user');
         $newStatus = (int) $request->new_status;
 
+        $pending = CsrDocuments::STATUS_PENDING;
+        $forQasReview = CsrDocuments::STATUS_FOR_QAS_REVIEW;
+        $forReview = CsrDocuments::STATUS_FOR_REVIEW;
+        $forApproval = CsrDocuments::STATUS_FOR_APPROVAL;
+        $disapproved = CsrDocuments::STATUS_DISAPPROVED;
+        $cancelled = CsrDocuments::STATUS_CANCELLED;
+
         // Status changes allowed here, as "current-new" => positions allowed (same rules as the list buttons).
-        // 5 (Disapproved) and 6 (Done) are only set by actCsrApproval.
+        // For SCM Approval is set by submitCsrToScm; For Review (from SCM), Disapproved and Done only by the approve/disapprove actions.
         $transitions = [
-            '1-2' => [0, 1, 2, 3], // Final Submit (for review)
-            '2-4' => [0, 2],       // Final Submit Review (sent for approval); same positions as REVIEW_PART_POSITIONS
-            '5-4' => [0, 2],       // Resubmit for Approval after a disapproval (replaces the old 5 -> 2); same positions as REVIEW_PART_POSITIONS
-            '1-3' => [0, 1, 2, 3], // Disable (cancel)
-            '5-3' => [0, 1, 2, 3], // Disable (cancel)
-            '3-1' => [0, 1, 2, 3], // Enable
+            "{$pending}-{$forQasReview}" => [0, 1, 2, 3], // Final Submit (DCC hands over to QAS Review, Step 2 -> 3)
+            "{$forReview}-{$forApproval}" => [0, 2],      // Final Submit Review (sent for approval); same positions as REVIEW_PART_POSITIONS
+            "{$disapproved}-{$forApproval}" => [0, 2],    // Resubmit for Approval after a disapproval; same positions as REVIEW_PART_POSITIONS
+            "{$pending}-{$cancelled}" => [0, 1, 2, 3],      // Disable (cancel)
+            "{$forQasReview}-{$cancelled}" => [0, 1, 2, 3], // Disable (cancel) while waiting for QAS
+            "{$disapproved}-{$cancelled}" => [0, 1, 2, 3],  // Disable (cancel)
+            "{$cancelled}-{$pending}" => [0, 1, 2, 3],      // Enable
         ];
 
         if (!$globalUser) {
             return response()->json(['success' => false, 'message' => 'Your session has expired. Please log in again.'], 401);
         }
 
-        if (in_array($newStatus, [5, 6], true)) {
+        if (in_array($newStatus, [CsrDocuments::STATUS_DISAPPROVED, CsrDocuments::STATUS_DONE], true)) {
             return response()->json(['success' => false, 'message' => 'Use the Approve or Disapprove button to approve or disapprove a CSR.'], 403);
+        }
+
+        if (in_array($newStatus, [CsrDocuments::STATUS_FOR_SCM_APPROVAL, CsrDocuments::STATUS_FOR_REVIEW], true)) {
+            return response()->json(['success' => false, 'message' => 'Use the Submit for SCM Approval or SCM Approve button for this step.'], 403);
         }
 
         $csr = CsrDocuments::whereNull('deleted_at')->find($request->id);
@@ -989,17 +1087,17 @@ class CsrDocumentController extends Controller
         }
 
         $sectionHead = null;
-        if ($newStatus === 4) {
+        if ($newStatus === $forApproval) {
             $review = CsrEvidences::where('csr_id', $csr->id)->whereNull('deleted_at')->first();
 
             // Mirrors the list buttons: Final Submit Review / Resubmit appear only once the review was saved.
-            // The files are not validated again here (2 -> 4); Save Review already required them.
+            // The files are not validated again here (For Review -> For Approval); Save Review already required them.
             if (!$review) {
                 return response()->json(['success' => false, 'message' => 'Save the review before sending this CSR for approval.'], 422);
             }
 
-            // Resubmit (5 -> 4): the review files kept from before the disapproval must still exist
-            if ($currentStatus === 5) {
+            // Resubmit (Disapproved -> For Approval): the review files kept from before the disapproval must still exist
+            if ($currentStatus === $disapproved) {
                 $savedFileTypes = $this->getSavedReviewFileTypes($review->id);
                 $missingLabels = [];
 
@@ -1038,7 +1136,14 @@ class CsrDocumentController extends Controller
                 return response()->json(['success' => false, 'message' => 'This CSR has already been updated. Please reload the list.'], 409);
             }
 
-            if ($newStatus === 4) {
+            if ($newStatus === $forQasReview) {
+                // Step 2 -> 3 handoff, in the same transaction as the status change
+                CsrActivityLogs::record($csr->id, CsrActivityLogs::ACTION_SUBMIT_TO_QAS, $globalUser->id, [
+                    'stage' => self::CSR_STATUS_LABELS[$currentStatus] ?? null,
+                ]);
+            }
+
+            if ($newStatus === $forApproval) {
                 // New approval round (earlier rounds stay as history). The row lock from the update above
                 // makes a second "send for approval" of the same CSR wait, then fail the status check.
                 // Only the Section Head step is created here; the QAS Head step is created when step 1 is approved.
@@ -1083,11 +1188,12 @@ class CsrDocumentController extends Controller
         }
 
         // Email only after the commit; a failed email never undoes the status change
+        // The "for_review" email (Review Staff) is now sent when SCM approves (actCsrScmApproval)
         $email = null;
-        if ($newStatus === 2) {
-            $email = $this->sendCsrStatusMail($csr->id, 'for_review', $globalUser);
-        } else if ($newStatus === 4) {
-            $email = $this->sendCsrStatusMail($csr->id, $currentStatus === 5 ? 'resubmitted_for_approval' : 'for_approval', $globalUser);
+        if ($newStatus === $forQasReview) {
+            $email = $this->sendCsrStatusMail($csr->id, 'for_qas_review', $globalUser);
+        } else if ($newStatus === $forApproval) {
+            $email = $this->sendCsrStatusMail($csr->id, $currentStatus === $disapproved ? 'resubmitted_for_approval' : 'for_approval', $globalUser);
         }
 
         return response()->json([
@@ -1099,11 +1205,11 @@ class CsrDocumentController extends Controller
     }
 
     /**
-     * Approve or disapprove the current pending step of a CSR (status 4).
+     * Approve or disapprove the current pending step of a CSR (status For Approval).
      *   Step 1 (Section Head): only the assigned user, or Admin
      *   Step 2 (QAS Head):     any active user with section QAD and position 3, or Admin; the first to act decides
-     * Step 1 approved -> the step 2 row is created (status stays 4). Step 2 approved -> status 6 (Done).
-     * Disapproved at either step -> status 5. A step 1 disapproval leaves no step 2 row in that round.
+     * Step 1 approved -> the step 2 row is created (status stays For Approval). Step 2 approved -> Done.
+     * Disapproved at either step -> Disapproved. A step 1 disapproval leaves no step 2 row in that round.
      * A resubmit later creates a new round.
      */
     public function actCsrApproval(Request $request){
@@ -1131,7 +1237,7 @@ class CsrDocumentController extends Controller
             return response()->json(['success' => false, 'message' => 'CSR not found.'], 404);
         }
 
-        if ((int) $csr->status !== 4) {
+        if ((int) $csr->status !== CsrDocuments::STATUS_FOR_APPROVAL) {
             return response()->json(['success' => false, 'message' => 'This CSR is no longer waiting for approval. Please reload the list.'], 409);
         }
 
@@ -1206,14 +1312,14 @@ class CsrDocumentController extends Controller
 
             $newCsrStatus = null;
             if (!$isApprove) {
-                $newCsrStatus = 5;
+                $newCsrStatus = CsrDocuments::STATUS_DISAPPROVED;
             } else if (!$isSectionHeadStep) {
-                $newCsrStatus = 6; // both steps approved
+                $newCsrStatus = CsrDocuments::STATUS_DONE; // both steps approved
             }
 
             if ($newCsrStatus !== null) {
                 $csrChanged = CsrDocuments::where('id', $csr->id)
-                    ->where('status', 4)
+                    ->where('status', CsrDocuments::STATUS_FOR_APPROVAL)
                     ->update(['status' => $newCsrStatus, 'updated_at' => now()]);
 
                 if ($csrChanged === 0) {
@@ -1252,7 +1358,7 @@ class CsrDocumentController extends Controller
 
         return response()->json([
             'success' => true,
-            'new_status' => $newCsrStatus ?? 4,
+            'new_status' => $newCsrStatus ?? CsrDocuments::STATUS_FOR_APPROVAL,
             'message' => $isApprove ? 'CSR approved.' : 'CSR disapproved.',
             'email' => $email,
         ]);
@@ -1310,18 +1416,26 @@ class CsrDocumentController extends Controller
     /**
      * Which modal parts the user may change at the CSR's current status. Used by the save checks
      * (addCsrDocumentInfo) and sent to the modal (getCsrDocumentById), so both follow the same rules:
-     *   dcc    - QAS DCC part:     DCC_PART_STATUSES (1 Pending), positions DCC_PART_POSITIONS
-     *   review - Review Staff part: REVIEW_PART_STATUSES (2 For Review, 5 Disapproved), positions REVIEW_PART_POSITIONS
+     *   dcc    - QAS DCC part:     DCC_PART_STATUSES (Pending), positions DCC_PART_POSITIONS
+     *   qas    - QAS Review part:  QAS_PART_STATUSES (For QAS Review), positions QAS_PART_POSITIONS; active users only
+     *   review - Review Staff part: REVIEW_PART_STATUSES (For Review, Disapproved), positions REVIEW_PART_POSITIONS
      * Every other status is view-only for that part; status buttons go through updateCsrDocumentStatus/actCsrApproval.
      */
     private function getEditableParts($csr, $globalUser){
         $position = $globalUser ? (int) $globalUser->position : null;
+        $isActiveUser = $globalUser && (int) $globalUser->status === 0;
         $status = (int) $csr->status;
 
         return [
             'dcc' => in_array($status, self::DCC_PART_STATUSES, true) && in_array($position, self::DCC_PART_POSITIONS, true),
+            'qas' => $isActiveUser && in_array($status, self::QAS_PART_STATUSES, true) && in_array($position, self::QAS_PART_POSITIONS, true),
             'review' => in_array($status, self::REVIEW_PART_STATUSES, true) && in_array($position, self::REVIEW_PART_POSITIONS, true),
         ];
+    }
+
+    // Step 4: active Admin or SCM Approver (any one of them; the first to act decides)
+    private function canActOnScm($globalUser){
+        return $globalUser && (int) $globalUser->status === 0 && in_array((int) $globalUser->position, self::SCM_POSITIONS, true);
     }
 
     /**
@@ -1348,8 +1462,13 @@ class CsrDocumentController extends Controller
             return null;
         }
 
-        $partLabel = $part === 'dcc' ? 'QAS DCC part' : 'Review Staff part';
-        $editableStatuses = $part === 'dcc' ? self::DCC_PART_STATUSES : self::REVIEW_PART_STATUSES;
+        $parts = [
+            'dcc' => ['label' => 'QAS DCC part', 'statuses' => self::DCC_PART_STATUSES],
+            'qas' => ['label' => 'QAS Review part', 'statuses' => self::QAS_PART_STATUSES],
+            'review' => ['label' => 'Review Staff part', 'statuses' => self::REVIEW_PART_STATUSES],
+        ];
+        $partLabel = $parts[$part]['label'];
+        $editableStatuses = $parts[$part]['statuses'];
 
         if (!in_array($status, $editableStatuses, true)) {
             return response()->json(['result' => '0', 'error' => ['status' => ["The {$partLabel} can't be changed while this CSR is {$statusLabel}."]]], 422);
@@ -1408,6 +1527,461 @@ class CsrDocumentController extends Controller
     // MySQL 1062 = duplicate entry for a unique key (here: csr_documents.active_revision_key)
     private function isDuplicateKeyError(\Throwable $e){
         return $e instanceof \Illuminate\Database\QueryException && (int) ($e->errorInfo[1] ?? 0) === 1062;
+    }
+
+    //====================================== STEP 3: QAS REVIEW ======================================
+
+    /**
+     * QAS Staff uploads an updated CSR Matrix (Excel) while the CSR is For QAS Review.
+     * Saved as a new version (2, 3, ...); earlier versions and the DCC file (version 1) are never overwritten.
+     * The CSR Manual (PDF) is download-only for QAS.
+     */
+    public function uploadCsrMatrixVersion(Request $request){
+        $globalUser = session('global_user');
+
+        if (!$globalUser) {
+            return response()->json(['result' => '0', 'message' => 'Your session has expired. Please log in again.'], 401);
+        }
+
+        $excelRules = $this->excelUploadRules();
+        $excelRules[0] = 'required'; // excelUploadRules() starts with 'nullable'
+
+        $validator = Validator::make($request->all(), [
+            'csr_document_id' => 'required',
+            'matrix_excel_attachment' => $excelRules,
+            'matrix_remarks' => 'nullable|string|max:1000',
+        ], $this->uploadMessages('matrix_excel_attachment', self::LABEL_QAS_EXCEL, 'an Excel file (.xlsx or .xls)') + [
+            'matrix_excel_attachment.required' => 'Select the ' . self::LABEL_QAS_EXCEL . ' to upload.',
+            'matrix_remarks.max' => 'The upload remarks may not be longer than 1000 characters.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['result' => '0', 'error' => $validator->messages()]);
+        }
+
+        // Early check for a clear message; it is checked again under a row lock below
+        $csr = CsrDocuments::whereNull('deleted_at')->find($request->csr_document_id);
+        $rejected = $this->rejectLockedPart($csr, $request, 'qas', $globalUser);
+
+        if ($rejected) {
+            return $rejected;
+        }
+
+        DB::beginTransaction();
+        $newStoredFiles = []; // removed if the save fails
+
+        try {
+            // The row lock also makes a second upload for the same CSR wait, so two uploads can't get the same version number
+            $locked = CsrDocuments::whereNull('deleted_at')->lockForUpdate()->find($csr->id);
+            $rejected = $this->rejectLockedPart($locked, $request, 'qas', $globalUser);
+
+            if ($rejected) {
+                DB::rollBack();
+                return $rejected;
+            }
+
+            // Soft-deleted versions are counted too: their numbers are never reused
+            $versionNo = max(CsrMatrixVersions::DCC_VERSION_NO, (int) CsrMatrixVersions::where('csr_id', $locked->id)->max('version_no')) + 1;
+
+            $excel = $this->uploadFile($request->file('matrix_excel_attachment'), $locked->control_no . '_matrix_v' . $versionNo);
+            $newStoredFiles[] = $excel['path'];
+
+            CsrMatrixVersions::insert([
+                'csr_id' => $locked->id,
+                'version_no' => $versionNo,
+                'file_name' => $excel['stored_name'],
+                'original_name' => $excel['original_name'],
+                'remarks' => $request->matrix_remarks,
+                'uploaded_by' => $globalUser->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            CsrActivityLogs::record($locked->id, CsrActivityLogs::ACTION_UPLOAD, $globalUser->id, [
+                'stage' => self::CSR_STATUS_LABELS[(int) $locked->status] ?? null,
+                'file_ref' => "CSR Matrix v{$versionNo}",
+                'matrix_version_no' => $versionNo,
+                'remarks' => $request->matrix_remarks,
+            ]);
+
+            DB::commit();
+
+            return response()->json(['result' => 1, 'msg' => "CSR Matrix version {$versionNo} uploaded.", 'version_no' => $versionNo]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            $this->deleteStoredFiles($newStoredFiles);
+
+            \Log::error('CSR Matrix upload failed', [
+                'csr_id' => optional($csr)->id,
+                'error' => $e->getMessage(),
+                'line' => $e->getLine(),
+                'file' => $e->getFile(),
+            ]);
+
+            return response()->json(['result' => '0', 'message' => 'Failed to upload the CSR Matrix.'], 500);
+        }
+    }
+
+    /**
+     * QAS Staff submits the CSR for SCM approval: For QAS Review -> For SCM Approval.
+     * A new SCM round records the latest CSR Matrix version (1 = the DCC file when QAS uploaded none).
+     */
+    public function submitCsrToScm(Request $request){
+        $globalUser = session('global_user');
+
+        if (!$globalUser) {
+            return response()->json(['success' => false, 'message' => 'Your session has expired. Please log in again.'], 401);
+        }
+
+        $csr = CsrDocuments::whereNull('deleted_at')->find($request->id);
+
+        if (!$csr) {
+            return response()->json(['success' => false, 'message' => 'CSR not found.'], 404);
+        }
+
+        if ((int) $csr->status !== CsrDocuments::STATUS_FOR_QAS_REVIEW) {
+            return response()->json(['success' => false, 'message' => 'This CSR is no longer waiting for QAS review. Please reload the list.'], 409);
+        }
+
+        if (!$this->getEditableParts($csr, $globalUser)['qas']) {
+            return response()->json(['success' => false, 'message' => 'You are not allowed to submit this CSR for SCM approval.'], 403);
+        }
+
+        $versionNo = $this->getLatestMatrixVersionNo($csr->id);
+
+        if ($versionNo === null) {
+            return response()->json(['success' => false, 'message' => 'This CSR has no CSR Matrix. Upload the CSR Matrix before submitting it for SCM approval.'], 422);
+        }
+
+        $round = null;
+        DB::beginTransaction();
+
+        try {
+            // Conditional update: only the request that actually changes the status goes on (and sends the email)
+            $changed = CsrDocuments::where('id', $csr->id)
+                ->where('status', CsrDocuments::STATUS_FOR_QAS_REVIEW)
+                ->update(['status' => CsrDocuments::STATUS_FOR_SCM_APPROVAL, 'updated_at' => now()]);
+
+            if ($changed === 0) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This CSR has already been updated. Please reload the list.'], 409);
+            }
+
+            // Re-read under the row lock taken by the update above (an upload may have finished meanwhile)
+            $versionNo = $this->getLatestMatrixVersionNo($csr->id);
+            $round = (int) CsrScmApprovals::where('csr_id', $csr->id)->max('round') + 1;
+
+            CsrScmApprovals::insert([
+                'csr_id' => $csr->id,
+                'round' => $round,
+                'matrix_version_no' => $versionNo,
+                'submitted_by' => $globalUser->id,
+                'submitted_at' => now(),
+                'status' => CsrScmApprovals::STATUS_PENDING,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            CsrActivityLogs::record($csr->id, CsrActivityLogs::ACTION_SUBMIT_TO_SCM, $globalUser->id, [
+                'stage' => self::CSR_STATUS_LABELS[CsrDocuments::STATUS_FOR_QAS_REVIEW],
+                'file_ref' => "CSR Matrix v{$versionNo}",
+                'matrix_version_no' => $versionNo,
+                'remarks' => "SCM round {$round}",
+            ]);
+
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+
+            \Log::error('CSR submit to SCM failed', [
+                'csr_id' => $csr->id,
+                'error' => $e->getMessage(),
+                'line' => $e->getLine(),
+                'file' => $e->getFile(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Failed to submit the CSR for SCM approval.'], 500);
+        }
+
+        // Email only after the commit; a failed email never undoes the submit
+        $email = $this->sendCsrStatusMail($csr->id, $round > 1 ? 'resubmitted_for_scm_approval' : 'for_scm_approval', $globalUser);
+
+        return response()->json([
+            'success' => true,
+            'new_status' => CsrDocuments::STATUS_FOR_SCM_APPROVAL,
+            'message' => 'CSR submitted for SCM approval.',
+            'email' => $email,
+        ]);
+    }
+
+    //====================================== STEP 4: SCM APPROVAL ======================================
+
+    /**
+     * SCM approves or disapproves the pending SCM round (status For SCM Approval). Any active SCM Approver or Admin; the first to act decides.
+     *   Approve    -> For Review: the existing Step 5 entry (Review Staff list buttons, editable review, "for_review" email)
+     *   Disapprove -> For QAS Review, remarks required; QAS updates the CSR Matrix and resubmits (a new round), any number of times
+     */
+    public function actCsrScmApproval(Request $request){
+        $globalUser = session('global_user');
+
+        if (!$globalUser) {
+            return response()->json(['success' => false, 'message' => 'Your session has expired. Please log in again.'], 401);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'id' => 'required',
+            'decision' => 'required|in:approve,disapprove',
+            'remarks' => 'nullable|string|max:1000|required_if:decision,disapprove',
+        ], [
+            'remarks.required_if' => 'Remarks are required to disapprove.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->messages()->first()], 422);
+        }
+
+        $csr = CsrDocuments::whereNull('deleted_at')->find($request->id);
+
+        if (!$csr) {
+            return response()->json(['success' => false, 'message' => 'CSR not found.'], 404);
+        }
+
+        if ((int) $csr->status !== CsrDocuments::STATUS_FOR_SCM_APPROVAL) {
+            return response()->json(['success' => false, 'message' => 'This CSR is no longer waiting for SCM approval. Please reload the list.'], 409);
+        }
+
+        if (!$this->canActOnScm($globalUser)) {
+            return response()->json(['success' => false, 'message' => 'You are not allowed to approve or disapprove this CSR for SCM.'], 403);
+        }
+
+        $step = CsrScmApprovals::where('csr_id', $csr->id)
+            ->whereNull('deleted_at')
+            ->where('status', CsrScmApprovals::STATUS_PENDING)
+            ->orderBy('round', 'desc')
+            ->first();
+
+        if (!$step) {
+            return response()->json(['success' => false, 'message' => 'This CSR has no SCM submission waiting for a decision. Please reload the list.'], 409);
+        }
+
+        $isApprove = $request->decision === 'approve';
+        $newCsrStatus = $isApprove ? CsrDocuments::STATUS_FOR_REVIEW : CsrDocuments::STATUS_FOR_QAS_REVIEW;
+        $remarks = $request->remarks !== null ? trim((string) $request->remarks) : null;
+
+        DB::beginTransaction();
+
+        try {
+            // Conditional update: when two SCM approvers act at the same moment, only the first one changes the row
+            $changed = CsrScmApprovals::where('id', $step->id)
+                ->where('status', CsrScmApprovals::STATUS_PENDING)
+                ->update([
+                    'status' => $isApprove ? CsrScmApprovals::STATUS_APPROVED : CsrScmApprovals::STATUS_DISAPPROVED,
+                    'acted_by' => $globalUser->id,
+                    'acted_at' => now(),
+                    'remarks' => $remarks,
+                    'updated_at' => now(),
+                ]);
+
+            if ($changed === 0) {
+                DB::rollBack();
+
+                $decided = CsrScmApprovals::with('acted_by_info')->find($step->id);
+                $decision = (int) optional($decided)->status === CsrScmApprovals::STATUS_APPROVED ? 'approved' : 'disapproved';
+                $actedBy = optional(optional($decided)->acted_by_info)->name ?? 'someone else';
+
+                return response()->json(['success' => false, 'message' => "This CSR was already {$decision} by {$actedBy}. Please reload the list."], 409);
+            }
+
+            $csrChanged = CsrDocuments::where('id', $csr->id)
+                ->where('status', CsrDocuments::STATUS_FOR_SCM_APPROVAL)
+                ->update(['status' => $newCsrStatus, 'updated_at' => now()]);
+
+            if ($csrChanged === 0) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This CSR is no longer waiting for SCM approval. Please reload the list.'], 409);
+            }
+
+            CsrActivityLogs::record($csr->id, $isApprove ? CsrActivityLogs::ACTION_SCM_APPROVE : CsrActivityLogs::ACTION_SCM_DISAPPROVE, $globalUser->id, [
+                'stage' => self::CSR_STATUS_LABELS[CsrDocuments::STATUS_FOR_SCM_APPROVAL],
+                'file_ref' => 'CSR Matrix v' . (int) $step->matrix_version_no,
+                'matrix_version_no' => (int) $step->matrix_version_no,
+                'remarks' => $remarks,
+            ]);
+
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+
+            \Log::error('CSR SCM approval failed', [
+                'csr_id' => $csr->id,
+                'error' => $e->getMessage(),
+                'line' => $e->getLine(),
+                'file' => $e->getFile(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Failed to save the SCM decision.'], 500);
+        }
+
+        // Email only after the commit. Approve: the same "for_review" email the DCC Final Submit used to send (Step 5 entry).
+        $email = $isApprove
+            ? $this->sendCsrStatusMail($csr->id, 'for_review', $globalUser)
+            : $this->sendCsrStatusMail($csr->id, 'scm_disapproved', $globalUser, $step->id);
+
+        return response()->json([
+            'success' => true,
+            'new_status' => $newCsrStatus,
+            'message' => $isApprove ? 'CSR approved by SCM and sent to the Review Team.' : 'CSR disapproved by SCM and returned to QAS.',
+            'email' => $email,
+        ]);
+    }
+
+    //====================================== STEP 3/4 DOWNLOADS (logged) ======================================
+
+    // CSR Matrix by version number (1 = DCC file) or "latest"
+    public function downloadCsrMatrix(Request $request, $id, $version){
+        $globalUser = session('global_user');
+        abort_unless($globalUser, 401, 'Your session has expired. Please log in again.');
+
+        $csr = CsrDocuments::with(['excel_attachment_info'])->whereNull('deleted_at')->find($id);
+        abort_unless($csr, 404, 'CSR not found.');
+
+        $versionNo = $version === 'latest' ? $this->getLatestMatrixVersionNo($csr->id) : (int) $version;
+        $file = $versionNo ? $this->findMatrixFile($csr, $versionNo) : null;
+        abort_unless($file, 404, 'File not found.');
+
+        return $this->loggedFileResponse($csr, $globalUser, $file['file_name'], $file['original_name'], "CSR Matrix v{$versionNo}", $versionNo, false);
+    }
+
+    // CSR Manual (the DCC PDF); download-only for QAS and SCM
+    public function downloadCsrManual(Request $request, $id){
+        $globalUser = session('global_user');
+        abort_unless($globalUser, 401, 'Your session has expired. Please log in again.');
+
+        $csr = CsrDocuments::with(['pdf_attachment_info'])->whereNull('deleted_at')->find($id);
+        $pdf = optional($csr)->pdf_attachment_info;
+        abort_unless($pdf, 404, 'File not found.');
+
+        return $this->loggedFileResponse($csr, $globalUser, $pdf->file_name, $pdf->original_name, 'CSR Manual', null, true);
+    }
+
+    // Logs the download (a log failure never blocks the file), then sends it: PDF inline, Excel as a download with its original name
+    private function loggedFileResponse($csr, $globalUser, $storedName, $originalName, $fileRef, $versionNo, $inline){
+        $storedName = basename((string) $storedName);
+        $filePath = storage_path('app/public/file_attachments/' . $storedName);
+        abort_unless($storedName !== '' && is_file($filePath), 404, 'File not found.');
+
+        try {
+            CsrActivityLogs::record($csr->id, CsrActivityLogs::ACTION_DOWNLOAD, $globalUser->id, [
+                'stage' => self::CSR_STATUS_LABELS[(int) $csr->status] ?? null,
+                'file_ref' => $fileRef,
+                'matrix_version_no' => $versionNo,
+            ]);
+        } catch (\Throwable $e) {
+            \Log::error('CSR activity log failed (download still sent)', ['csr_id' => $csr->id, 'file_ref' => $fileRef, 'error' => $e->getMessage()]);
+        }
+
+        $headers = [
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            'Pragma'        => 'no-cache',
+            'Expires'       => '0',
+        ];
+
+        if ($inline) {
+            return response()->file($filePath, $headers + [
+                'Content-Type'        => mime_content_type($filePath),
+                'Content-Disposition' => 'inline; filename="' . $storedName . '"',
+            ]);
+        }
+
+        $downloadName = trim(str_replace(['/', '\\', '"'], '_', (string) $originalName));
+
+        return response()->download($filePath, $downloadName !== '' ? $downloadName : $storedName, $headers);
+    }
+
+    // Highest CSR Matrix version of a CSR: the latest QAS upload, else 1 (the DCC file), else null (no CSR Matrix at all)
+    private function getLatestMatrixVersionNo($csrId){
+        $latest = (int) CsrMatrixVersions::where('csr_id', $csrId)->whereNull('deleted_at')->max('version_no');
+
+        if ($latest > 0) {
+            return $latest;
+        }
+
+        $hasDccMatrix = CsrAttachments::where('csr_id', $csrId)->where('file_type', 'excel')->exists();
+
+        return $hasDccMatrix ? CsrMatrixVersions::DCC_VERSION_NO : null;
+    }
+
+    // ['file_name', 'original_name'] of one CSR Matrix version, or null
+    private function findMatrixFile($csr, $versionNo){
+        if ((int) $versionNo === CsrMatrixVersions::DCC_VERSION_NO) {
+            $dccExcel = $csr->excel_attachment_info;
+
+            return $dccExcel ? ['file_name' => $dccExcel->file_name, 'original_name' => $dccExcel->original_name] : null;
+        }
+
+        $version = CsrMatrixVersions::where('csr_id', $csr->id)
+            ->where('version_no', (int) $versionNo)
+            ->whereNull('deleted_at')
+            ->first();
+
+        return $version ? ['file_name' => $version->file_name, 'original_name' => $version->original_name] : null;
+    }
+
+    // CSR Matrix version history for the modal: v1 = the DCC file, then every QAS upload. Needs excel_attachment_info,
+    // prepared_by_info and matrix_versions_info.uploaded_by_info loaded.
+    private function getMatrixHistory($csr){
+        $history = [];
+        $dccExcel = $csr->excel_attachment_info;
+
+        if ($dccExcel) {
+            $history[] = [
+                'version_no' => CsrMatrixVersions::DCC_VERSION_NO,
+                'source' => 'DCC',
+                'original_name' => $dccExcel->original_name,
+                'uploaded_by' => optional($csr->prepared_by_info)->name ?? 'N/A',
+                'uploaded_at' => $this->formatMailDate($dccExcel->created_at),
+                'remarks' => null,
+                'download_url' => 'download_csr_matrix/' . $csr->id . '/' . CsrMatrixVersions::DCC_VERSION_NO,
+            ];
+        }
+
+        foreach ($csr->matrix_versions_info as $version) {
+            $history[] = [
+                'version_no' => (int) $version->version_no,
+                'source' => 'QAS',
+                'original_name' => $version->original_name,
+                'uploaded_by' => optional($version->uploaded_by_info)->name ?? 'N/A',
+                'uploaded_at' => $this->formatMailDate($version->created_at),
+                'remarks' => $version->remarks,
+                'download_url' => 'download_csr_matrix/' . $csr->id . '/' . (int) $version->version_no,
+            ];
+        }
+
+        return $history;
+    }
+
+    // Most recent disapproved SCM round, or null
+    private function getLatestScmDisapproval($scmApprovals){
+        return collect($scmApprovals)
+            ->filter(function ($approval) {
+                return (int) $approval->status === CsrScmApprovals::STATUS_DISAPPROVED;
+            })
+            ->sortByDesc('round')
+            ->first();
+    }
+
+    // Active users with one users.position (QAS Staff / SCM Approver emails); no section filter
+    private function getActiveUserIdsByPosition($position, array $logContext){
+        $userIds = User::where('position', (string) $position)->where('status', 0)->pluck('id')->all();
+
+        if (empty($userIds)) {
+            \Log::warning('CSR email: no active users with this position', $logContext + [
+                'position' => $position,
+                'position_label' => config('csr.positions.' . (int) $position . '.label'),
+            ]);
+        }
+
+        return $userIds;
     }
 
     //====================================== DOWNLOAD FILE ======================================
@@ -1487,8 +2061,10 @@ class CsrDocumentController extends Controller
      * a failed email must not undo the status change. Every attempt is written to laravel.log.
      * Returns ['status' => sent|test|skipped|failed, 'message' => ...] for the browser.
      *
-     * Events: for_review, for_approval, resubmitted_for_approval (5 -> 4), qas_head_approval, done, disapproved
-     * $approvalId: the csr_approvals row that was just acted on (approve/disapprove events)
+     * Events: for_qas_review, for_scm_approval, resubmitted_for_scm_approval, scm_disapproved (Steps 3-4),
+     *         for_review (sent when SCM approves), for_approval, resubmitted_for_approval (Disapproved -> For Approval),
+     *         qas_head_approval, done, disapproved
+     * $approvalId: the csr_approvals row (approve/disapprove events) or csr_scm_approvals row (scm_disapproved) that was just acted on
      */
     private function sendCsrStatusMail($csrId, $event, $globalUser, $approvalId = null){
         $logContext = ['csr_id' => $csrId, 'event' => $event, 'sent_by' => optional($globalUser)->id];
@@ -1501,6 +2077,7 @@ class CsrDocumentController extends Controller
                 'review_info.reviewed_by_info',
                 'approvals_info.assigned_user_info',
                 'approvals_info.acted_by_info',
+                'scm_approvals_info.acted_by_info',
             ])->find($csrId);
 
             $approvals = $csr->approvals_info;
@@ -1515,7 +2092,50 @@ class CsrDocumentController extends Controller
             $statusLabel = '';
             $subjectText = '';
 
+            $latestScmStep = $csr->scm_approvals_info->sortByDesc('round')->first();
+
             switch ($event) {
+                case 'for_qas_review':
+                    $to = $this->getUserEmails($this->getActiveUserIdsByPosition(self::QAS_STAFF_POSITION, $logContext), $logContext);
+                    $cc = array_merge($originator, $alwaysCc);
+                    $statusLabel = 'For QAS Review';
+                    $subjectText = 'For QAS Review';
+                    $details['Submitted by'] = optional($globalUser)->name;
+                    $details['Submitted on'] = $this->formatMailDate(now());
+                    break;
+
+                case 'for_scm_approval':
+                case 'resubmitted_for_scm_approval': // after an SCM disapproval: plus the latest SCM disapproval
+                    $to = $this->getUserEmails($this->getActiveUserIdsByPosition(self::SCM_APPROVER_POSITION, $logContext), $logContext);
+                    $cc = array_merge($originator, $alwaysCc);
+                    $statusLabel = 'For SCM Approval';
+                    $subjectText = $event === 'resubmitted_for_scm_approval'
+                        ? 'Resubmitted for SCM Approval after Disapproval'
+                        : 'For SCM Approval';
+                    $details['Submitted by'] = optional($globalUser)->name;
+                    $details['Submitted on'] = $this->formatMailDate(now());
+                    $details['CSR Matrix version'] = $latestScmStep ? 'v' . (int) $latestScmStep->matrix_version_no : 'N/A';
+
+                    if ($event === 'resubmitted_for_scm_approval') {
+                        $lastScmDisapproval = $this->getLatestScmDisapproval($csr->scm_approvals_info);
+                        $details['Disapproved by'] = optional(optional($lastScmDisapproval)->acted_by_info)->name ?? 'N/A';
+                        $details['Disapproved on'] = $this->formatMailDate(optional($lastScmDisapproval)->acted_at);
+                        $details['Latest disapproval remarks'] = optional($lastScmDisapproval)->remarks ?: 'None';
+                    }
+                    break;
+
+                case 'scm_disapproved':
+                    $scmStep = $csr->scm_approvals_info->firstWhere('id', $approvalId);
+                    $to = $this->getUserEmails($this->getActiveUserIdsByPosition(self::QAS_STAFF_POSITION, $logContext), $logContext);
+                    $cc = array_merge($originator, $alwaysCc);
+                    $statusLabel = 'For QAS Review (returned by SCM)';
+                    $subjectText = 'Disapproved by SCM';
+                    $details['Disapproved by'] = optional(optional($scmStep)->acted_by_info)->name ?? 'N/A';
+                    $details['Disapproved on'] = $this->formatMailDate(optional($scmStep)->acted_at);
+                    $details['CSR Matrix version'] = $scmStep ? 'v' . (int) $scmStep->matrix_version_no : 'N/A';
+                    $details['Remarks'] = optional($scmStep)->remarks ?: 'None';
+                    break;
+
                 case 'for_review':
                     $to = $this->getUserEmails($this->getSectionGroupUserIds($csr->business_process_list, $logContext), $logContext);
                     $cc = array_merge($originator, $alwaysCc);
@@ -1523,10 +2143,16 @@ class CsrDocumentController extends Controller
                     $subjectText = 'For Review';
                     $details['Submitted by'] = optional($globalUser)->name;
                     $details['Submitted on'] = $this->formatMailDate(now());
+
+                    // Sent when SCM approves (Step 4 -> 5)
+                    if ($latestScmStep && (int) $latestScmStep->status === CsrScmApprovals::STATUS_APPROVED) {
+                        $details['Approved CSR Matrix version'] = 'v' . (int) $latestScmStep->matrix_version_no;
+                        $details['SCM remarks'] = $latestScmStep->remarks ?: 'None';
+                    }
                     break;
 
                 case 'for_approval':
-                case 'resubmitted_for_approval': // 5 -> 4: same recipients, plus the latest disapproval
+                case 'resubmitted_for_approval': // Disapproved -> For Approval: same recipients, plus the latest disapproval
                     $to = $this->getUserEmails([optional($sectionHeadStep)->assigned_user_id], $logContext);
                     $cc = array_merge($originator, $alwaysCc);
                     $statusLabel = 'For Approval (Section Head)';

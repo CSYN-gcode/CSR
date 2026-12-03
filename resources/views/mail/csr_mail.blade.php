@@ -74,6 +74,27 @@ body{
     {{-- Sent by CsrDocumentController::sendCsrStatusMail() and the csr:notify-overdue command. Only the texts below change by $event; the layout is shared. --}}
     @php
         $texts = [
+            // Steps 3-4 (QAS Review, SCM Approval)
+            'for_qas_review' => [
+                'heading' => 'New CSR for QAS Review',
+                'intro'   => 'DCC uploaded the CSR Matrix and CSR Manual of this CSR and submitted it for QAS review.',
+                'action'  => 'QAS Staff: please download the CSR Matrix and CSR Manual, upload the updated CSR Matrix if needed, and submit the CSR for SCM approval.',
+            ],
+            'for_scm_approval' => [
+                'heading' => 'CSR Waiting for SCM Approval',
+                'intro'   => 'QAS Staff reviewed this CSR and submitted it for SCM approval. The first SCM approver to act decides.',
+                'action'  => 'Please review the latest CSR Matrix and CSR Manual, then approve or disapprove this CSR.',
+            ],
+            'resubmitted_for_scm_approval' => [
+                'heading' => 'CSR Resubmitted for SCM Approval',
+                'intro'   => 'SCM disapproved this CSR earlier. QAS Staff updated it and resubmitted it for SCM approval. The latest disapproval is shown below.',
+                'action'  => 'Please review the latest CSR Matrix and CSR Manual, then approve or disapprove this CSR.',
+            ],
+            'scm_disapproved' => [
+                'heading' => 'CSR Disapproved by SCM',
+                'intro'   => 'SCM disapproved this CSR and returned it to QAS review.',
+                'action'  => 'QAS Staff: please update the CSR Matrix according to the remarks and resubmit the CSR for SCM approval.',
+            ],
             'for_review' => [
                 'heading' => 'New CSR for Review',
                 'intro'   => 'A new CSR was submitted for review for your section.',
@@ -104,7 +125,7 @@ body{
                 'intro'   => 'This CSR was disapproved and returned to the Review Staff.',
                 'action'  => 'Review Staff: please update the review (Review Staff part) and resubmit it for approval.',
             ],
-            // Daily overdue reminders (php artisan csr:notify-overdue), one email per CSR until it leaves status 2 or 5
+            // Daily overdue reminders (php artisan csr:notify-overdue), one email per CSR until it leaves For Review or Disapproved
             'overdue' => [
                 'heading' => 'OVERDUE: CSR Review Past Its Due Date',
                 'intro'   => 'The review of this CSR is past its review due date.',

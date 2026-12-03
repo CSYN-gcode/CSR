@@ -35,7 +35,7 @@ CSR (Customer Specific Requirements) document tracking system for Pricon Microel
 **Auth/session bridge.** RapidX sets native PHP `$_SESSION` keys (`rapidx_user_id`, `rapidx_user_level_id`, `rapidx_user_accesses`).
 - `AppServiceProvider::boot()` calls `session_start()`, looks up the local `users` row by `rapidx_user_id`, and stores it as Laravel `session('global_user')`. It also shares it with views as `$globalUser`.
 - Layouts in `resources/views/layouts/*_layout.blade.php` check the RapidX session and module access (module_id 16). Unauthorized users are redirected to `../RapidX/`.
-- Role checks use `users.position`: 0 = Admin, 1 = QC Inspector, 2 = QC Supervisor (reviewer), 3 = Section Head (approver), 4 = QAS Validator.
+- Role checks use `users.position` (labels in `config/csr.php` `positions`): 0 = Admin, 1 = QAS DCC, 2 = Review Staff, 3 = Section Head (approver; section `QAD` = QAS Head), 4 = QAS Staff (Step 3), 5 = SCM Approver (Step 4). Which positions may act at each step: constants at the top of `CsrDocumentController`.
 
 **DB connections** (`config/database.php`): `mysql` is the app's own DB. `rapidx` is the RapidX portal DB, used in `UserController::getRapidxUsers` to choose which portal users to register locally. `mysql_rapid` and `wbs_*` are template leftovers that only `app/Models/old/` uses.
 
@@ -43,9 +43,11 @@ CSR (Customer Specific Requirements) document tracking system for Pricon Microel
 - Every page JS file is loaded globally from `resources/views/shared/js_links/js_links.blade.php`, with a `?YmdHis` cache-buster. A new page script must be registered there.
 - DataTables endpoints build the action-button and status-badge HTML **on the server**, in `addColumn(...)` plus `rawColumns`. The JS binds to button classes such as `.btnEdit`, `.btnView`, `.btnFinalSubmit`, `.btnFinalSubmitReview`, `.btnDisable` and `.btnEnable`.
 
-**CSR status flow** (`csr_documents.status`, logic in `CsrDocumentController::viewCsrDocumentInfo`). Which buttons appear depends on both the status and the user's position:
-- 1 Pending (preparer edits, then final-submits) → 2 For Review (reviewer, position 0/2, fills in evidence, then final-submits the review) → 4 For Approval (approver, position 0/3) → 6 Done, or 5 Disapproved (returns to editable).
-- 3 Cancelled/disabled can be re-enabled. `updateCsrDocumentStatus` simply sets `new_status` from the request.
+**CSR status flow** (`csr_documents.status`). Always use the `CsrDocuments::STATUS_*` constants (JS: `CSR_STATUS.*`, injected in `js_links.blade.php`), never bare numbers. The numbers were realigned to workflow order by migration `2026_12_03_100000`. Which buttons appear depends on both the status and the user's position (`viewCsrDocumentInfo`):
+- 1 Pending (DCC edits, then Final Submit) → 2 For QAS Review (QAS Staff downloads, uploads new CSR Matrix versions, submits) → 3 For SCM Approval (SCM approves → 4, or disapproves with remarks → back to 2) → 4 For Review (Review Staff, position 0/2) → 5 For Approval (Section Head, then QAS Head) → 7 Done, or 6 Disapproved (back to the Review Staff, who resubmit to 5).
+- 8 Cancelled can be re-enabled to 1. `updateCsrDocumentStatus` only allows the moves in its `$transitions` list; Steps 3-4 use `submitCsrToScm` and `actCsrScmApproval`, Steps 7-8 use `actCsrApproval`.
+- Steps 3-4 tables: `csr_matrix_versions` (QAS uploads, version 2+; version 1 is the DCC Excel in `csr_attachments`), `csr_scm_approvals` (one row per SCM round; kept apart from `csr_approvals` on purpose), `csr_activity_logs` (Steps 3-4 actions, including downloads through `download_csr_matrix` / `download_csr_manual`).
+- Dashboard monitoring table (Step 10): `CsrMonitoringController` + `public/js/main/Dashboard.js`; red threshold `config('csr.annual_review_warning_days')`.
 - `addCsrDocumentInfo` handles several form parts, selected by the request's `process` param (e.g. `qas_dcc`). On the JS side, `$csrParts` at the top of `CsrDocuments.js` maps each part to its form and UI elements.
 
 **Files.** Uploads go through `uploadFile()` to `storage/app/public/file_attachments`, using sanitized timestamped names. Metadata is stored in `csr_attachments` (the CSR's PDF/Excel) and `csr_evidence_files` (reviewer evidence: PDF, Excel, images). Re-uploading a file deletes the previous file and its row. Downloads go through `download_file/{id}/{type}` and `download_evidence_file/{id}/{type}`.

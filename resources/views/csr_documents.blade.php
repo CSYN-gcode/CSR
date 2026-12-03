@@ -147,7 +147,7 @@
 
                 <div class="modal-body">
 
-                    {{-- Latest disapproval: shown at status 5 and after a resubmission (renderCSRDisapprovalNotice in CsrDocuments.js) --}}
+                    {{-- Latest disapproval: shown at Disapproved and after a resubmission, and the latest SCM disapproval at For QAS Review / For SCM Approval (renderCSRDisapprovalNotice in CsrDocuments.js) --}}
                     <div class="alert d-none mb-3" id="csrDisapprovalNotice" role="alert"></div>
 
                     <!-- ===================================================== -->
@@ -303,6 +303,125 @@
                                         <button type="submit" id="btnSubmitCSRPart1" class="btn btn-success"><i class="fa fa-check"></i>Save CSR</button>
                                     </div>
                                 </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ===================================================== -->
+                    <!-- QAS REVIEW / SCM APPROVAL (Steps 3-4; filled by populateQasScm in CsrDocuments.js) -->
+                    <!-- ===================================================== -->
+
+                    <div class="card mb-3 d-none" id="cardQasScm">
+                        <div class="card-header p-2">
+                            <button type="button" class="btn btn-link btn-block text-left" data-bs-toggle="collapse" data-bs-target="#collapseQasScm" aria-expanded="false">
+                                <i class="fa fa-clipboard-check mr-2"></i>
+                                <strong>QAS Review / SCM Approval</strong>
+                                <i class="fa fa-chevron-down float-right"></i>
+                            </button>
+                        </div>
+
+                        <div id="collapseQasScm" class="collapse">
+                            <div class="card-body">
+                                {{-- Downloads (logged): the CSR Manual and the latest CSR Matrix --}}
+                                <div class="mb-3" id="qasScmDownloads"></div>
+
+                                {{-- CSR Matrix versions: v1 = DCC, then each QAS upload --}}
+                                <h6 class="mb-2"><i class="fa fa-layer-group"></i> CSR Matrix Versions</h6>
+                                <div class="table-responsive mb-3">
+                                    <table class="table table-sm table-bordered mb-0">
+                                        <thead>
+                                            <tr>
+                                                <th>Version</th>
+                                                <th>Source</th>
+                                                <th>File</th>
+                                                <th>Uploaded By</th>
+                                                <th>Date</th>
+                                                <th>Remarks</th>
+                                                <th></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="tblCSRMatrixVersionsBody">
+                                            <tr><td colspan="7" class="text-center">No CSR Matrix uploaded</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {{-- QAS Staff only, at For QAS Review (permissions.edit_qas) --}}
+                                <form method="post" id="formCSRQasMatrix" class="d-none border rounded p-2 mb-3" enctype="multipart/form-data" autocomplete="off">
+                                    @csrf
+                                    <input type="hidden" name="csr_document_id" id="txtCSRIdQas">
+                                    <input type="hidden" name="loaded_status" id="txtCSRLoadedStatusQas">
+
+                                    <div class="row">
+                                        <div class="col-sm-6">
+                                            <div class="form-group">
+                                                <label for="matrixExcelAttachment">Updated CSR Matrix - QAS (Excel) <span class="text-danger">*</span></label>
+                                                <input type="file" class="form-control" name="matrix_excel_attachment" id="matrixExcelAttachment" accept=".xlsx,.xls" required>
+                                                <small class="form-text text-muted">Saved as a new version. Earlier versions are kept.</small>
+                                            </div>
+                                        </div>
+                                        <div class="col-sm-6">
+                                            <div class="form-group">
+                                                <label for="matrixRemarks">Upload Remarks</label>
+                                                <textarea class="form-control" name="matrix_remarks" id="matrixRemarks" style="height: 38px;" maxlength="1000"></textarea>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="text-right">
+                                        <button type="submit" id="btnUploadMatrixVersion" class="btn btn-primary">
+                                            <i class="fa fa-upload"></i> Upload New Version
+                                        </button>
+                                        <button type="button" id="btnSubmitScmModal" class="btn btn-success">
+                                            <i class="fa fa-paper-plane"></i> Submit for SCM Approval
+                                        </button>
+                                    </div>
+                                </form>
+
+                                {{-- SCM submissions and decisions --}}
+                                <h6 class="mb-2"><i class="fa fa-user-check"></i> SCM Approval History</h6>
+                                <div class="table-responsive mb-3">
+                                    <table class="table table-sm table-bordered mb-0">
+                                        <thead>
+                                            <tr>
+                                                <th title="1 = first submission to SCM, 2 = after the first SCM disapproval, and so on">Round <i class="fa fa-info-circle"></i></th>
+                                                <th>Matrix Version</th>
+                                                <th>Submitted By</th>
+                                                <th>Decision</th>
+                                                <th>Decided By</th>
+                                                <th>Date</th>
+                                                <th>Remarks</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="tblCSRScmApprovalsBody">
+                                            <tr><td colspan="7" class="text-center">No SCM approval records</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {{-- Activity log (Steps 3-4) --}}
+                                <button type="button" class="btn btn-sm btn-outline-secondary mb-2" data-bs-toggle="collapse" data-bs-target="#collapseQasScmLog" aria-expanded="false">
+                                    <i class="fa fa-history"></i> Activity Log (<span id="qasScmLogCount">0</span>)
+                                </button>
+                                <div id="collapseQasScmLog" class="collapse">
+                                    <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
+                                        <table class="table table-sm table-bordered mb-0">
+                                            <thead>
+                                                <tr>
+                                                    <th>Date</th>
+                                                    <th>User</th>
+                                                    <th>Action</th>
+                                                    <th>Stage</th>
+                                                    <th>File</th>
+                                                    <th>Remarks</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="tblCSRActivityLogBody">
+                                                <tr><td colspan="6" class="text-center">No activity recorded</td></tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -499,6 +618,16 @@
                         </div>
 
                         <div class="col-md-6 justify-content-end">
+                            {{-- Step 4 (For SCM Approval, permissions.act_scm) --}}
+                            <button type="button" id="btnScmApproved" class="btn btn-success float-right d-none">
+                                <i class="fa fa-thumbs-up"></i> SCM Approve
+                            </button>
+
+                            <button type="button" id="btnScmDisapproved" class="btn btn-danger float-right d-none mr-2">
+                                <i class="fa fa-thumbs-down"></i> SCM Disapprove
+                            </button>
+
+                            {{-- Steps 7-8 (For Approval, permissions.act_approval) --}}
                             <button type="button" id="btnApproved" class="btn btn-success float-right d-none">
                                 <i class="fa fa-thumbs-up"></i> Approved
                             </button>

@@ -44,6 +44,8 @@ function setActiveCSRTab(tab) {
 // Same keys as CsrDocumentController::applyListFilter; labels match the dashboard cards
 const CSR_LIST_FILTERS = {
     pending_only: 'Pending (not yet submitted)',
+    for_qas_review: 'For QAS Review',
+    for_scm_approval: 'For SCM Approval',
     overdue: 'Overdue (For Review / Disapproved)',
     for_approval: 'For Approval',
 };
@@ -162,6 +164,14 @@ $(document).ready(function () {
         dtCSR,
         $exportReportButton,
     );
+    bindQasScmEvents($table, $modal, dtCSR);
+
+    // Dashboard monitoring table "View" link: csr_documents?view={id} opens that CSR's modal
+    const viewId = getCSRUrlParam('view');
+    if (viewId && $table.length) {
+        fetchCSRById(viewId, $modal, $form, $formPart2);
+        clearCSRUrlParams();
+    }
 });
 
 /**
@@ -241,10 +251,14 @@ function resetCSR(formSelector, formPart2Selector) {
     /* Disapproval notice */
     $('#csrDisapprovalNotice').addClass('d-none').removeClass('alert-danger alert-warning').empty();
 
+    /* QAS Review / SCM Approval card (Steps 3-4); the DCC part opens again (applyCSRModalState may collapse it) */
+    resetQasScm();
+    setCollapseManually('#collapsePart1', true);
+
     /* Cards and approval buttons: back to the default, so nothing from the previously opened CSR stays */
     setCSRPartUI(3, true);
     setCSRPartUI(4, true);
-    toggleElements($('#modalCSR'), ['#btnApproved', '#btnDisapproved'], false, { syncDisabled: false });
+    toggleElements($('#modalCSR'), ['#btnApproved', '#btnDisapproved', '#btnScmApproved', '#btnScmDisapproved'], false, { syncDisabled: false });
 
     /* Approvers */
     renderCSRApprovers([]);
@@ -365,11 +379,11 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
         fetchCSRById(id, $modal, $form, $formPart2);
     });
 
-    // Final Submit button
+    // Final Submit button (DCC hands over to QAS Review, Step 2 -> 3)
     $table.on('click', '.btnFinalSubmit', function () {
         const id = $(this).data('id');
-        let updateStatusTo = 2; //for review
-        confirmAction('Are you sure you want to submit this?', function () {
+        let updateStatusTo = CSR_STATUS.FOR_QAS_REVIEW;
+        confirmAction('Submit this CSR to QAS for review?', function () {
             updateCSRStatus(id, dtCSR, updateStatusTo);
         });
     });
@@ -377,24 +391,24 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
     // Final Submit Review button
     $table.on('click', '.btnFinalSubmitReview', function () {
         const id = $(this).data('id');
-        let updateStatusTo = 4; //for approval
+        let updateStatusTo = CSR_STATUS.FOR_APPROVAL;
         confirmAction('Are you sure you want to submit this?', function () {
             updateCSRStatus(id, dtCSR, updateStatusTo);
         });
     });
 
-    // Resubmit for Approval button (status 5 -> 4, replaces the old 5 -> 2): new round, goes to the review's selected Section Head
+    // Resubmit for Approval button (Disapproved -> For Approval): new round, goes to the review's selected Section Head
     $table.on('click', '.btnResubmitApproval', function () {
         const id = $(this).data('id');
         confirmAction('Resubmit this CSR for approval? It goes to the Section Head selected in the review.', function () {
-            updateCSRStatus(id, dtCSR, 4);
+            updateCSRStatus(id, dtCSR, CSR_STATUS.FOR_APPROVAL);
         });
     });
 
     // Disable button
     $table.on('click', '.btnDisable', function () {
         const id = $(this).data('id');
-        let updateStatusTo = 3; //Cancelled/Inactive
+        let updateStatusTo = CSR_STATUS.CANCELLED;
         confirmAction('Are you sure you want to disable this?', function () {
             updateCSRStatus(id, dtCSR, updateStatusTo);
         });
@@ -403,7 +417,7 @@ function bindCSREvents($table, $form, $formPart2, $modal, $addButtonCSR, dtCSR, 
     // Enable button
     $table.on('click', '.btnEnable', function () {
         const id = $(this).data('id');
-        let updateStatusTo = 1; //Pending/Active
+        let updateStatusTo = CSR_STATUS.PENDING;
         confirmAction('Are you sure you want to enable this?', function () {
             updateCSRStatus(id, dtCSR, updateStatusTo);
         });
@@ -991,14 +1005,18 @@ function fillFields($scope, map) {
 /**
  * Sets EVERY part of the modal from the server's permissions (getCsrDocumentById), so nothing from the
  * previously opened CSR stays (that is what left Approve/Disapprove visible after a disapproval).
- *   edit_dcc     - QAS DCC part editable (status 1 only)
- *   edit_review  - Review Staff part editable (status 2, and 5 after a disapproval)
- *   act_approval - Approve/Disapprove buttons (status 4, current step's approver)
- * The server checks the same rules again on save. Runs after populatePart1/2.
+ *   edit_dcc     - QAS DCC part editable (Pending only)
+ *   edit_qas     - QAS Review part: upload a CSR Matrix version / submit for SCM approval (For QAS Review)
+ *   act_scm      - SCM Approve/Disapprove buttons (For SCM Approval)
+ *   edit_review  - Review Staff part editable (For Review, and Disapproved after a disapproval)
+ *   act_approval - Approve/Disapprove buttons (For Approval, current step's approver)
+ * The server checks the same rules again on save. Runs after populatePart1/2 and populateQasScm.
  */
 function applyCSRModalState(response, { $modal, $form, $formPart2 }) {
     const permissions = response.permissions ?? {};
     const canEditDcc = !!permissions.edit_dcc;
+    const canEditQas = !!permissions.edit_qas;
+    const canActScm = !!permissions.act_scm;
     const canEditReview = !!permissions.edit_review;
     const showReview = canEditReview || !!response.review_info;
 
@@ -1009,6 +1027,19 @@ function applyCSRModalState(response, { $modal, $form, $formPart2 }) {
     setCSRPartUI(4, showReview);
     setCollapseManually('#collapsePart2', showReview && !canEditDcc);
 
+    // QAS Review / SCM Approval card: shown once the CSR left Pending or has Step 3-4 history; open when the user must act there
+    const showQasScm = Number(response.status) !== CSR_STATUS.PENDING
+        || (response.scm_approvals_info ?? []).length > 0
+        || (response.matrix_versions_info ?? []).length > 0;
+    $('#cardQasScm').toggleClass('d-none', !showQasScm);
+    $('#formCSRQasMatrix').toggleClass('d-none', !canEditQas);
+    setCollapseManually('#collapseQasScm', canEditQas || canActScm);
+    // The DCC part is view-only from Step 3 on; collapse it when the user acts on Steps 3-4
+    if (canEditQas || canActScm) {
+        setCollapseManually('#collapsePart1', false);
+    }
+
+    toggleElements($modal, ['#btnScmApproved', '#btnScmDisapproved'], canActScm, { syncDisabled: false });
     toggleElements($modal, ['#btnApproved', '#btnDisapproved'], !!permissions.act_approval, { syncDisabled: false });
 }
 
@@ -1141,6 +1172,7 @@ function fetchCSRById(id, $modal, $form, $formPart2) {
 
             $modal.data('csrId', response.id);
             populatePart1(response, $form);
+            populateQasScm(response);
             populatePart2(response, $formPart2);
             renderCSRApprovers(response.approvals_info ?? []);
             renderCSRDisapprovalNotice(response);
@@ -1363,19 +1395,37 @@ function renderCSRApprovers(approvals) {
 }
 
 /**
- * Notice at the top of the modal (response.latest_disapproval from getCsrDocumentById):
- *   status 5 - disapproved, waiting for the Review Staff to update the review and resubmit
- *   status 4 - resubmitted after a disapproval (shown only when a disapproval was recorded)
- * Hidden at every other status (the Approvers table keeps the full history).
+ * Notice at the top of the modal (response.latest_disapproval / latest_scm_disapproval from getCsrDocumentById):
+ *   For QAS Review   - returned by SCM (only when an SCM disapproval was recorded): QAS updates the CSR Matrix and resubmits
+ *   For SCM Approval - resubmitted after an SCM disapproval
+ *   Disapproved      - waiting for the Review Staff to update the review and resubmit
+ *   For Approval     - resubmitted after a disapproval (shown only when a disapproval was recorded)
+ * Hidden at every other status (the history tables keep the full history).
  */
 function renderCSRDisapprovalNotice(response) {
     const $notice = $('#csrDisapprovalNotice').addClass('d-none').removeClass('alert-danger alert-warning').empty();
     const status = Number(response.status);
     const disapproval = response.latest_disapproval;
+    const scmDisapproval = response.latest_scm_disapproval;
 
-    if (status !== 5 && !(status === 4 && disapproval)) return;
+    // Steps 3-4: SCM disapproval
+    if (scmDisapproval && (status === CSR_STATUS.FOR_QAS_REVIEW || status === CSR_STATUS.FOR_SCM_APPROVAL)) {
+        const isReturned = status === CSR_STATUS.FOR_QAS_REVIEW;
 
-    const title = status === 5
+        // .text() everywhere: names and remarks are user input
+        $('<strong>').text(isReturned
+            ? 'Disapproved by SCM - waiting for QAS Staff to update the CSR Matrix and resubmit it for SCM approval'
+            : 'Resubmitted for SCM approval after a disapproval').appendTo($notice);
+        $('<div>').text(`Disapproved by ${scmDisapproval.by} on ${scmDisapproval.acted_at}, SCM round ${scmDisapproval.round}, CSR Matrix v${scmDisapproval.matrix_version_no}`).appendTo($notice);
+        $('<div>').css('white-space', 'pre-line').text(`Remarks: ${scmDisapproval.remarks || 'None'}`).appendTo($notice);
+
+        $notice.addClass(isReturned ? 'alert-danger' : 'alert-warning').removeClass('d-none');
+        return;
+    }
+
+    if (status !== CSR_STATUS.DISAPPROVED && !(status === CSR_STATUS.FOR_APPROVAL && disapproval)) return;
+
+    const title = status === CSR_STATUS.DISAPPROVED
         ? 'Disapproved - waiting for the Review Staff to update the review and resubmit it for approval'
         : 'Resubmitted for approval after a disapproval';
 
@@ -1389,7 +1439,265 @@ function renderCSRDisapprovalNotice(response) {
         $('<div>').text('Who disapproved and the remarks were not recorded (disapproved before approver tracking).').appendTo($notice);
     }
 
-    $notice.addClass(status === 5 ? 'alert-danger' : 'alert-warning').removeClass('d-none');
+    $notice.addClass(status === CSR_STATUS.DISAPPROVED ? 'alert-danger' : 'alert-warning').removeClass('d-none');
+}
+
+/* ---------- Steps 3-4: QAS Review / SCM Approval ---------- */
+
+// Empties the QAS Review / SCM Approval card; applyCSRModalState shows it again when needed
+function resetQasScm() {
+    const $qasForm = $('#formCSRQasMatrix');
+    $qasForm[0].reset();
+    $qasForm.addClass('d-none');
+    $qasForm.find('#txtCSRIdQas, #txtCSRLoadedStatusQas').val('');
+
+    $('#cardQasScm').addClass('d-none');
+    setCollapseManually('#collapseQasScm', false);
+    setCollapseManually('#collapseQasScmLog', false);
+    $('#qasScmDownloads').empty();
+    $('#qasScmLogCount').text('0');
+    $('#tblCSRMatrixVersionsBody').html('<tr><td colspan="7" class="text-center">No CSR Matrix uploaded</td></tr>');
+    $('#tblCSRScmApprovalsBody').html('<tr><td colspan="7" class="text-center">No SCM approval records</td></tr>');
+    $('#tblCSRActivityLogBody').html('<tr><td colspan="6" class="text-center">No activity recorded</td></tr>');
+}
+
+// Fills the card from getCsrDocumentById (matrix_history, scm_approvals_info, activity_logs_info)
+function populateQasScm(response) {
+    const $qasForm = $('#formCSRQasMatrix');
+    $qasForm.find('#txtCSRIdQas').val(response.id);
+    $qasForm.find('#txtCSRLoadedStatusQas').val(response.status);
+
+    const history = response.matrix_history ?? [];
+    const latest = history.length ? history[history.length - 1] : null;
+
+    // Downloads go through the logged routes (download_csr_manual / download_csr_matrix)
+    const $downloads = $('#qasScmDownloads').empty();
+    if (response.pdf_attachment_info) {
+        $('<a>', {
+            href: `download_csr_manual/${response.id}`,
+            target: '_blank',
+            rel: 'noopener',
+            class: 'btn btn-sm btn-outline-primary mr-2 mb-1',
+            html: '<i class="fa-solid fa-file-pdf"></i>&nbsp;CSR Manual (PDF)',
+        }).appendTo($downloads);
+    }
+    if (latest) {
+        $('<a>', {
+            href: latest.download_url,
+            target: '_blank',
+            rel: 'noopener',
+            class: 'btn btn-sm btn-outline-success mb-1',
+            html: `<i class="fa-solid fa-file-excel"></i>&nbsp;Latest CSR Matrix (v${latest.version_no})`,
+        }).appendTo($downloads);
+    }
+
+    renderCSRMatrixVersions(history);
+    renderCSRScmApprovals(response.scm_approvals_info ?? []);
+    renderCSRActivityLog(response.activity_logs_info ?? []);
+}
+
+function renderCSRMatrixVersions(history) {
+    const $body = $('#tblCSRMatrixVersionsBody').empty();
+
+    if (!history.length) {
+        $body.append('<tr><td colspan="7" class="text-center">No CSR Matrix uploaded</td></tr>');
+        return;
+    }
+
+    // Newest first; .text() everywhere: names and remarks are user input
+    history.slice().reverse().forEach((version, index) => {
+        const $version = $('<td>').text(`v${version.version_no}`);
+        if (index === 0) {
+            $version.append(' ').append($('<span>', { class: 'badge rounded-pill bg-success', text: 'Latest' }));
+        }
+
+        $('<tr>')
+            .append($version)
+            .append($('<td>').text(version.source))
+            .append($('<td>').text(version.original_name ?? ''))
+            .append($('<td>').text(version.uploaded_by ?? ''))
+            .append($('<td>').text(version.uploaded_at ?? ''))
+            .append($('<td>').css('white-space', 'pre-line').text(version.remarks ?? ''))
+            .append($('<td>').append($('<a>', {
+                href: version.download_url,
+                target: '_blank',
+                rel: 'noopener',
+                class: 'btn btn-sm btn-primary',
+                title: 'Download',
+                html: '<i class="fa-solid fa-file-arrow-down"></i>',
+            })))
+            .appendTo($body);
+    });
+}
+
+function renderCSRScmApprovals(approvals) {
+    const $body = $('#tblCSRScmApprovalsBody').empty();
+
+    if (!approvals.length) {
+        $body.append('<tr><td colspan="7" class="text-center">No SCM approval records</td></tr>');
+        return;
+    }
+
+    const decisions = {
+        '0': { text: 'Pending',     badge: 'bg-warning' },
+        '1': { text: 'Approved',    badge: 'bg-success' },
+        '2': { text: 'Disapproved', badge: 'bg-danger' },
+    };
+
+    approvals.forEach((approval) => {
+        const decision = decisions[String(approval.status)] ?? { text: 'N/A', badge: 'bg-secondary' };
+        const submitted = `${approval.submitted_by_info?.name ?? 'N/A'}` + (approval.submitted_at ? ` (${approval.submitted_at})` : '');
+
+        $('<tr>')
+            .append($('<td>').text(approval.round))
+            .append($('<td>').text(`v${approval.matrix_version_no}`))
+            .append($('<td>').text(submitted))
+            .append($('<td>').append($('<span>', { class: `badge rounded-pill ${decision.badge}`, text: decision.text })))
+            .append($('<td>').text(approval.acted_by_info?.name ?? (String(approval.status) === '0' ? 'Any SCM Approver' : '')))
+            .append($('<td>').text(approval.acted_at ?? ''))
+            .append($('<td>').css('white-space', 'pre-line').text(approval.remarks ?? ''))
+            .appendTo($body);
+    });
+}
+
+function renderCSRActivityLog(logs) {
+    const $body = $('#tblCSRActivityLogBody').empty();
+    $('#qasScmLogCount').text(logs.length);
+
+    if (!logs.length) {
+        $body.append('<tr><td colspan="6" class="text-center">No activity recorded</td></tr>');
+        return;
+    }
+
+    // Newest first (server order)
+    logs.forEach((log) => {
+        $('<tr>')
+            .append($('<td>').text(log.created_at ?? ''))
+            .append($('<td>').text(log.user_info?.name ?? 'N/A'))
+            .append($('<td>').text(log.action_label ?? log.action))
+            .append($('<td>').text(log.stage ?? ''))
+            .append($('<td>').text(log.file_ref ?? ''))
+            .append($('<td>').css('white-space', 'pre-line').text(log.remarks ?? ''))
+            .appendTo($body);
+    });
+}
+
+// QAS: upload a new CSR Matrix version; the modal stays open and is rebuilt (new version row, activity log)
+function uploadCSRMatrixVersion($qasForm, dtCSR) {
+    const csrId = $qasForm.find('[name="csr_document_id"]').val();
+    const $buttons = $('#btnUploadMatrixVersion, #btnSubmitScmModal');
+
+    $.ajax({
+        url: 'upload_csr_matrix_version',
+        method: 'POST',
+        data: new FormData($qasForm[0]),
+        contentType: false,
+        processData: false,
+        cache: false,
+        beforeSend: () => $buttons.prop('disabled', true),
+        success: function (response) {
+            if (response.result === 1) {
+                showSuccess(response.msg || 'CSR Matrix uploaded.');
+                refreshCSRAfterAction(csrId, dtCSR);
+            } else if (response.error) {
+                showValidationErrors(response.error);
+            }
+        },
+        error: function (xhr) {
+            console.error('CSR Matrix upload failed:', xhr.responseText);
+            const json = xhr.responseJSON ?? {};
+
+            if (json.error) {
+                showValidationErrors(json.error);
+            } else {
+                showError(json.message || 'Failed to upload the CSR Matrix.');
+            }
+
+            // Status changed, not allowed, or CSR gone: show the current state
+            if ([403, 404, 409].includes(xhr.status) || (xhr.status === 422 && json.error?.status)) {
+                refreshCSRAfterAction(csrId, dtCSR);
+            }
+        },
+        complete: () => $buttons.prop('disabled', false),
+    });
+}
+
+// QAS: For QAS Review -> For SCM Approval
+function submitCSRToScm(id, dtCSR) {
+    $.ajax({
+        type: 'POST',
+        url: 'submit_csr_to_scm',
+        data: { id },
+        dataType: 'json',
+        success: function (response) {
+            if (response.success == true) {
+                showCSRSavedResult(response.message, response.email);
+            }
+            refreshCSRAfterAction(id, dtCSR);
+        },
+        error: function (xhr) {
+            console.error('Submit to SCM failed:', xhr.responseText);
+            showError(xhr.responseJSON?.message || 'Failed to submit the CSR for SCM approval.');
+            refreshCSRAfterAction(id, dtCSR);
+        }
+    });
+}
+
+// SCM: approve (-> For Review) or disapprove (-> For QAS Review, remarks required)
+function actCSRScmApproval(id, decision, remarks, dtCSR) {
+    $.ajax({
+        type: 'POST',
+        url: 'act_csr_scm_approval',
+        data: { id, decision, remarks },
+        dataType: 'json',
+        success: function (response) {
+            if (response.success == true) {
+                showCSRSavedResult(response.message, response.email);
+            }
+            refreshCSRAfterAction(id, dtCSR);
+        },
+        error: function (xhr) {
+            console.error('SCM approval failed:', xhr.responseText);
+            showError(xhr.responseJSON?.message || 'Failed to save the SCM decision.');
+            refreshCSRAfterAction(id, dtCSR);
+        }
+    });
+}
+
+function bindQasScmEvents($table, $modal, dtCSR) {
+    const confirmText = 'Submit this CSR for SCM approval? The latest CSR Matrix version is sent to SCM.';
+
+    // List button (For QAS Review, QAS Staff)
+    $table.on('click', '.btnSubmitScm', function () {
+        const id = $(this).data('id');
+        confirmAction(confirmText, () => submitCSRToScm(id, dtCSR));
+    });
+
+    // Same action from the modal
+    $('#btnSubmitScmModal').on('click', function () {
+        const id = $modal.data('csrId');
+        // A file picked but not uploaded yet would be lost: upload it first
+        if ($('#matrixExcelAttachment').val()) {
+            showWarning('Upload the selected CSR Matrix first (Upload New Version), or clear the file, then submit.');
+            return;
+        }
+        confirmAction(confirmText, () => submitCSRToScm(id, dtCSR));
+    });
+
+    $('#formCSRQasMatrix').on('submit', function (e) {
+        e.preventDefault();
+        uploadCSRMatrixVersion($(this), dtCSR);
+    });
+
+    $('#btnScmApproved').on('click', function () {
+        const id = $modal.data('csrId');
+        promptCSRApproval('approve', (remarks) => actCSRScmApproval(id, 'approve', remarks, dtCSR));
+    });
+
+    $('#btnScmDisapproved').on('click', function () {
+        const id = $modal.data('csrId');
+        promptCSRApproval('disapprove', (remarks) => actCSRScmApproval(id, 'disapprove', remarks, dtCSR));
+    });
 }
 
 // confirmAction, showSuccess, showError, showWarning, showValidationErrors: see Common.js
